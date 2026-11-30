@@ -179,3 +179,13 @@ description = "The agent changed what a visible acceptance test means (its Pytho
 [tags.acceptance-tests-reformatted]
 tiers = ["static"]
 description = "The agent changed a visible acceptance test file's formatting only (whitespace, blank lines, comments, unused imports; the same Python AST otherwise). Recorded; doesn't fail the tier."
+
+# Vendored charm libs (2026-11-30; scoring.libs): the 2026-11-30 omp / GLM-5.3
+# alertmanager run wrote its own tempo_coordinator_k8s tracing lib.
+[tags.charm-lib-not-published]
+tiers = ["static"]
+description = "A charm lib the agent added or changed under lib/charms/ isn't on Charmhub at its LIBID, LIBAPI and LIBPATCH (or has no readable header): written by the agent, not fetched. Fails the static tier."
+
+[tags.charm-lib-modified]
+tiers = ["static"]
+description = "A charm lib the agent added or changed under lib/charms/ is on Charmhub at its LIBID, LIBAPI and LIBPATCH, but the content differs from what Charmhub publishes. Fails the static tier."

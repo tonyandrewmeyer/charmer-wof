@@ -1,0 +1,135 @@
+"""The changes after the 2026-11-30 scheduled run (scoring-code version 7)."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import subprocess
+import sys
+
+import pytest
+from conftest import write
+from test_static import CHECKS, FakeRunner, charm, no_charmcraft
+
+from charmer_wof import workspace
+from charmer_wof.adapters import _egress
+from charmer_wof.scoring import acceptance, libs, oracle, static
+from charmer_wof.scoring import contamination as c
+
+LIB_ID = "d2f02b1f8d1244b5989fd55bc3a28943"
+LIB_PATH = "lib/charms/tempo_coordinator_k8s/v0/tracing.py"
+
+
+def lib_text(libid=LIB_ID, api=0, patch=11, body="def f():\n    return 1\n"):
+    return f'"""A lib."""\n\nLIBID = "{libid}"\nLIBAPI = {api}\nLIBPATCH = {patch}\n\n{body}'
+
+
+def published(text):
+    """A lookup that knows one lib: ``text``, at its own id, API and patch."""
+    head = libs.header(text)
+    known = {(head["library_id"], head["api"], head["patch"]): libs.content_hash(text.encode())}
+
+    def lookup(wanted):
+        return {
+            k: v
+            for k, v in known.items()
+            if k in {(w["library_id"], w["api"], w["patch"]) for w in wanted}
+        }
+
+    return lookup
+
+
+# --- vendored libs -------------------------------------------------------------
+
+
+def test_content_hash_leaves_out_the_header_lines():
+    text = lib_text()
+    body = "".join(
+        ln
+        for ln in text.splitlines(keepends=True)
+        if not ln.startswith(("LIBID", "LIBAPI", "LIBPATCH"))
+    )
+    assert libs.content_hash(text.encode()) == hashlib.sha256(body.encode()).hexdigest()
+    # So a patch bump alone doesn't change it, as on Charmhub.
+    assert libs.content_hash(lib_text(patch=12).encode()) == libs.content_hash(text.encode())
+
+
+def test_header():
+    assert libs.header(lib_text()) == {"library_id": LIB_ID, "api": 0, "patch": 11}
+    assert libs.header("LIBAPI = 0\nLIBPATCH = 1\n") is None
+
+
+@pytest.mark.parametrize(
+    ("agent_text", "status", "tags"),
+    [
+        (lib_text(), "published", []),
+        (lib_text(body="def f():\n    return 2\n"), "modified", [libs.MODIFIED]),
+        (
+            lib_text(libid="0a52805e6f744a29975693c39d2d1e0f", patch=1),
+            "not_published",
+            [libs.NOT_PUBLISHED],
+        ),
+        (lib_text(patch=12), "not_published", [libs.NOT_PUBLISHED]),
+        ("class ProtocolType: ...\n", "not_published", [libs.NOT_PUBLISHED]),
+    ],
+)
+def test_vendored_lib_statuses(tmp_path, agent_text, status, tags):
+    write(tmp_path / LIB_PATH, agent_text)
+    result, got = libs.check(tmp_path, [LIB_PATH, "src/charm.py"], published(lib_text()))
+    assert result["libs"][LIB_PATH]["status"] == status
+    assert got == tags
+    assert result["status"] == ("fail" if tags else "pass")
+
+
+def test_untouched_and_deleted_libs_are_not_looked_up(tmp_path):
+    write(tmp_path / "lib/charms/other/v0/thing.py", lib_text(libid="ffff"))
+
+    def lookup(_):
+        raise AssertionError("no lookup")
+
+    assert libs.check(tmp_path, ["src/charm.py"], lookup) is None
+    assert libs.check(tmp_path, [LIB_PATH], lookup) is None  # changed, but gone
+
+
+def test_a_failed_lookup_is_an_error_not_a_tag(tmp_path):
+    write(tmp_path / LIB_PATH, lib_text())
+
+    def lookup(_):
+        raise OSError("no route to host")
+
+    result, tags = libs.check(tmp_path, [LIB_PATH], lookup)
+    assert result["status"] == "error"
+    assert "no route to host" in result["reason"]
+    assert tags == []
+
+
+def test_static_tier_fails_a_lib_charmhub_does_not_publish(tmp_path):
+    ws = charm(tmp_path)
+    write(ws / LIB_PATH, lib_text(libid="0a52805e6f744a29975693c39d2d1e0f", patch=1))
+    out = static.run_static(
+        ws,
+        CHECKS,
+        charmlint="0.3.0",
+        runner=FakeRunner(),
+        which=no_charmcraft,
+        changed=[LIB_PATH, "src/charm.py"],
+        lib_lookup=published(lib_text()),
+    )
+    assert out.status == "fail"
+    assert libs.NOT_PUBLISHED in out.failure_tags
+    assert out.details["checks"]["vendored_libs"]["status"] == "fail"
+    assert out.metrics["vendored_libs_ok"] is False
+
+
+def test_static_tier_without_a_changed_lib_has_no_vendored_check(tmp_path):
+    out = static.run_static(
+        charm(tmp_path),
+        CHECKS,
+        charmlint="0.3.0",
+        runner=FakeRunner(),
+        which=no_charmcraft,
+        changed=["src/charm.py"],
+        lib_lookup=published(lib_text()),
+    )
+    assert "vendored_libs" not in out.details["checks"]
+    assert out.metrics["vendored_libs_ok"] is None

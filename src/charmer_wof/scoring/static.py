@@ -28,6 +28,10 @@ Sub-checks, each ``pass``/``fail``/``error``/``not_run``:
   GHA); ``not_run`` where charmcraft isn't installed or pack is turned off,
   ``error`` when the backend rather than the charm failed. A failed pack is
   the ``pack-build-failed`` tag.
+- ``vendored_libs``: every charm lib the agent added or changed is the one
+  Charmhub publishes at its ``LIBID``/``LIBAPI``/``LIBPATCH``
+  (``scoring.libs``), since scoring-code version 7. Only present when the
+  agent touched a lib; ``error`` when Charmhub couldn't be asked.
 - ``only-vendored-libs-changed`` (a tag, not a sub-check): given the paths
   the agent changed (``workspace.changed_paths``), it changed something and
   all of it is under ``lib/``.
@@ -54,6 +58,7 @@ from .. import workspace as workspace_mod
 from ..config import StaticChecks
 from ..schema import TierOutcome
 from . import _proc
+from . import libs as libs_mod
 from . import pack as pack_mod
 
 TYPECHECK_TODO = "type check not wired in yet (choose checker and pin; see HARNESS.md)"
@@ -296,6 +301,7 @@ def run_static(
     changed: list[str] | None = None,
     pack: bool = True,
     gold_lint: dict[str, Any] | None = None,
+    lib_lookup: libs_mod.Lookup = libs_mod.charmhub_lookup,
 ) -> TierOutcome:
     """``gold_lint`` is the gold's charmlint profile (``gold_lint_profile``), for
     a feature task where the gold could be linted; with a ``baseline`` and
@@ -372,6 +378,12 @@ def run_static(
         tags.append(pack_mod.TAG)
     results["typecheck"] = _check("not_run", TYPECHECK_TODO)
 
+    if changed is not None:
+        vendored = libs_mod.check(workspace, changed, lib_lookup)
+        if vendored is not None:
+            results["vendored_libs"], lib_tags = vendored
+            tags += lib_tags
+
     if changed is not None and workspace_mod.only_vendored(changed):
         tags.append("only-vendored-libs-changed")
 
@@ -397,6 +409,7 @@ def run_static(
         "charmlint_delta": cl_delta,
         "charmlint_excused": cl_excused,
         "packed": _ok(results["pack"]),
+        "vendored_libs_ok": _ok(results.get("vendored_libs")),
     }
     return TierOutcome(
         status=status,
