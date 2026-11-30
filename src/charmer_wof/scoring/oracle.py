@@ -20,6 +20,12 @@ taken out, because records are public. For a task whose gold is private
 that isn't the agent's, and the frames can't be told apart reliably from the
 report alone (an agent's edit and the gold's code share files), so those tasks
 keep the exception type and message only. The agent's own tests aren't kept.
+
+pytest runs with ``--tb=short`` (since scoring-code version 7), after the
+task's command and so after any ``addopts``. alertmanager-k8s sets
+``--tb=native``, whose Python-style traceback has none of the ``>``, ``E`` or
+``file:line:`` lines kept above, so the 2026-11-30 failure had a type and
+message but no lines. The traceback style doesn't change which tests pass.
 """
 
 from __future__ import annotations
@@ -206,7 +212,13 @@ def run_oracle(
             installed.append(target)
         try:
             proc = runner(
-                [*spec.command, f"--junitxml={junit}", "-o", "junit_family=xunit2"],
+                [
+                    *spec.command,
+                    "--tb=short",
+                    f"--junitxml={junit}",
+                    "-o",
+                    "junit_family=xunit2",
+                ],
                 workspace,
                 env=_proc.charm_env(task.python),
             )

@@ -133,3 +133,54 @@ def test_static_tier_without_a_changed_lib_has_no_vendored_check(tmp_path):
     )
     assert "vendored_libs" not in out.details["checks"]
     assert out.metrics["vendored_libs_ok"] is None
+
+
+# --- oracle tracebacks ---------------------------------------------------------
+
+
+def test_oracle_runs_with_short_tracebacks(config, tmp_path):
+    task = config.tasks["alertmanager-workload-tracing"]
+    seen = []
+
+    def runner(cmd, cwd, env=None, **_):
+        seen.append(cmd)
+        junit = next(a.split("=", 1)[1] for a in cmd if a.startswith("--junitxml="))
+        write(cwd / junit if not junit.startswith("/") else type(cwd)(junit), "<testsuites/>")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    oracle.run_oracle(tmp_path, task, runner)
+    (cmd,) = seen
+    assert cmd[: len(task.oracle.command)] == list(task.oracle.command)
+    assert "--tb=short" in cmd[len(task.oracle.command) :]
+
+
+def test_short_tracebacks_beat_native_addopts(tmp_path):
+    """alertmanager-k8s's ``addopts = "--tb=native"`` left the 2026-11-30 failure with no lines."""
+    write(tmp_path / "pyproject.toml", '[tool.pytest.ini_options]\naddopts = "--tb=native"\n')
+    write(
+        tmp_path / "test__oracle_x.py",
+        "def render():\n    return {}\n\n\ndef test_oracle_x():\n    assert render()['tracing']\n",
+    )
+    junit = tmp_path / "junit.xml"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "--tb=short",
+            f"--junitxml={junit}",
+            "-o",
+            "junit_family=xunit2",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+    )
+    details = oracle.failure_details(junit.read_text(), "test__oracle_", workspace=tmp_path)
+    (entry,) = details["failures"].values()
+    assert entry["type"] == "KeyError"
+    assert any(ln.startswith("E ") for ln in entry["lines"])
+    assert any("test__oracle_x.py:" in ln for ln in entry["lines"])
