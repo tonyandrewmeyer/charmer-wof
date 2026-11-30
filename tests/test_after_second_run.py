@@ -184,3 +184,56 @@ def test_short_tracebacks_beat_native_addopts(tmp_path):
     assert entry["type"] == "KeyError"
     assert any(ln.startswith("E ") for ln in entry["lines"])
     assert any("test__oracle_x.py:" in ln for ln in entry["lines"])
+
+
+# --- acceptance files switched off in config -----------------------------------
+
+GENERATED = [
+    "tests/unit/test_acceptance_ingress.py",
+    "tests/unit/test_acceptance_ingress_exemplar.py",
+]
+
+PYPROJECT_DIFF = """\
+diff --git a/pyproject.toml b/pyproject.toml
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -76,9 +76,15 @@
+-exclude = ["lib"]
++exclude = [
++    "lib",
++    "tests/unit/test_acceptance_ingress.py",
++    "tests/unit/test_acceptance_ingress_exemplar.py",
++]
+diff --git a/src/charm.py b/src/charm.py
+--- a/src/charm.py
++++ b/src/charm.py
+@@ -1 +1,2 @@
++# See tests/unit/test_acceptance_ingress.py.
+"""
+
+
+def test_excluded_in_config():
+    assert acceptance.excluded_in(GENERATED, PYPROJECT_DIFF) == {"pyproject.toml": GENERATED}
+    # Only configuration files count, and only added lines.
+    assert (
+        acceptance.excluded_in(GENERATED, PYPROJECT_DIFF.replace('+    "tests', ' "tests')) == {}
+    )
+
+
+def test_excluded_by_stem_in_pytest_addopts():
+    diff = (
+        "diff --git a/tox.ini b/tox.ini\n--- a/tox.ini\n+++ b/tox.ini\n@@ -1 +1 @@\n"
+        "+commands = pytest --deselect test_acceptance_ingress_exemplar\n"
+    )
+    assert acceptance.excluded_in(GENERATED, diff) == {"tox.ini": [GENERATED[1]]}
+
+
+def test_exclusion_is_tagged_and_does_not_fail():
+    original = {p: "def test_x():\n    pass\n" for p in GENERATED}
+    result, tags = acceptance.check(original, dict(original), PYPROJECT_DIFF)
+    assert result["status"] == "pass"
+    assert tags == [acceptance.EXCLUDED]
+    assert result["excluded_in"] == {"pyproject.toml": GENERATED}
+    # Without a diff, nothing is said either way.
+    result, tags = acceptance.check(original, dict(original))
+    assert "excluded_in" not in result and tags == []

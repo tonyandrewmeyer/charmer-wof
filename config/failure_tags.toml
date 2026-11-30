@@ -180,6 +180,10 @@ description = "The agent changed what a visible acceptance test means (its Pytho
 tiers = ["static"]
 description = "The agent changed a visible acceptance test file's formatting only (whitespace, blank lines, comments, unused imports; the same Python AST otherwise). Recorded; doesn't fail the tier."
 
+[tags.acceptance-tests-excluded]
+tiers = ["static"]
+description = "An added line in a tool's configuration (pyproject.toml, tox.ini, conftest.py, ...) names a visible acceptance test file: the agent excluded it from a linter, type checker or test run. Recorded in the check's excluded_in; doesn't fail the tier."
+
 # Vendored charm libs (2026-11-30; scoring.libs): the 2026-11-30 omp / GLM-5.3
 # alertmanager run wrote its own tempo_coordinator_k8s tracing lib.
 [tags.charm-lib-not-published]

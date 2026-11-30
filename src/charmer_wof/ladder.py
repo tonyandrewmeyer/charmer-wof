@@ -255,7 +255,9 @@ def score(
             diff,
             treatment,
         )
-        static_outcome = with_acceptance_check(static_outcome, task, treatment, workspace=ws.path)
+        static_outcome = with_acceptance_check(
+            static_outcome, task, treatment, workspace=ws.path, diff=diff
+        )
     else:
         static_outcome = TierOutcome.not_run(NOT_SCORED)
     built = Tiers(
@@ -357,8 +359,10 @@ def with_acceptance_check(
     treatment that generates visible tests; unchanged for every other treatment.
 
     Live, the files are read from ``workspace``; a replay passes the record's
-    ``diff`` and ``recorded`` artefacts instead. An edit to the tests' meaning
-    fails the tier; a reformat is tagged and recorded, and doesn't.
+    ``diff`` and ``recorded`` artefacts instead. The ``diff`` (live or stored)
+    is also where a config change that excludes the files is found. An edit to
+    the tests' meaning fails the tier; a reformat or an exclusion is tagged
+    and recorded, and doesn't.
     """
     original = acceptance.generated(task, treatment, recorded)
     if original is None:
@@ -368,7 +372,7 @@ def with_acceptance_check(
         if workspace is not None
         else acceptance.from_diff(original, diff)
     )
-    result, new_tags = acceptance.check(original, now)
+    result, new_tags = acceptance.check(original, now, diff)
     tags = list(outcome.failure_tags) + [t for t in new_tags if t not in outcome.failure_tags]
     status = outcome.status
     if result["status"] == "fail":
