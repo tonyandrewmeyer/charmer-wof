@@ -55,8 +55,21 @@ def _git(args: list[str], cwd: pathlib.Path, **kw) -> subprocess.CompletedProces
     return subprocess.run(["git", *_GIT_ID, *args], cwd=cwd, capture_output=True, check=True, **kw)
 
 
+# The agent's network, as the agent should understand it (decided 2026-11-30).
+# Every real run goes through adapters._egress, which refuses everything off
+# its allowlist without saying why, and on 2026-11-30 an agent read a refused
+# `curl https://github.com` as "no network" and wrote its own charm lib. The
+# hosts named here are the allowlist's (adapters._egress.AGENT_EGRESS; a test
+# keeps the two in step), less the model API, which the agent doesn't call.
+NETWORK_NOTE = (
+    "\nNetwork access is limited: the Python package index (pypi.org, "
+    "files.pythonhosted.org) and Charmhub (api.charmhub.io, "
+    "storage.snapcraftcontent.com) are reachable; GitHub and other code hosts are not."
+)
+
+
 def build_prompt(task: Task, treatment: Treatment) -> str:
-    return task.prompt_text() + treatment.prompt_suffix(task)
+    return task.prompt_text() + NETWORK_NOTE + treatment.prompt_suffix(task)
 
 
 def prepare(

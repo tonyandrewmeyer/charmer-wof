@@ -287,3 +287,23 @@ def _shell(command):
     from charmer_wof.adapters.base import ToolEvent
 
     return ToolEvent(kind="shell", name="bash", input={"command": command})
+
+
+# --- the prompt's network sentence ---------------------------------------------
+
+
+def test_network_note_names_only_allowed_hosts():
+    named = set(
+        re.findall(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:org|io|com|net)\b", workspace.NETWORK_NOTE)
+    )
+    model_api = {"openrouter.ai"}  # the agent doesn't call the model API itself
+    assert named == set(_egress.AGENT_EGRESS) - model_api
+    assert "GitHub" in workspace.NETWORK_NOTE
+
+
+def test_every_prompt_carries_the_network_note(config):
+    for task in config.tasks.values():
+        for treatment in config.treatments.values():
+            if treatment.applies(task.id):
+                prompt = workspace.build_prompt(task, treatment)
+                assert prompt.startswith(task.prompt_text() + workspace.NETWORK_NOTE)

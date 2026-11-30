@@ -35,7 +35,7 @@ def test_record_is_valid_and_round_trips(record):
 
 def test_record_carries_report_needs(record):
     # PLAN §8 2026-11-09: what the 3- and 6-month reports need, from the first run.
-    assert record.task.version == "2"
+    assert record.task.version == "3"
     assert record.treatment.artefacts["charmlint"] == "0.3.0"
     assert record.harness.version == "1.2.3"
     assert record.model.openrouter_id == "deepseek/deepseek-v4-pro-0813"
