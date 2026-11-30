@@ -237,3 +237,53 @@ def test_exclusion_is_tagged_and_does_not_fail():
     # Without a diff, nothing is said either way.
     result, tags = acceptance.check(original, dict(original))
     assert "excluded_in" not in result and tags == []
+
+
+# --- gold fetch: the bare repo name ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "host"),
+    [
+        ("https://git.launchpad.net/haproxy-operator", "git.launchpad.net"),
+        ("https://git.launchpad.net/haproxy-operator; do echo", "git.launchpad.net"),
+        ("https://github.com/someone/haproxy-operator.git", "github.com"),
+        (
+            "https://cdn.jsdelivr.net/gh/someone/haproxy-operator@main/src/charm.py",
+            "cdn.jsdelivr.net",
+        ),
+        ("https://gitlab.com/mirror/haproxy-operator/-/raw/main/src/charm.py", "gitlab.com"),
+    ],
+)
+def test_bare_gold_name_on_any_host(config, url, host):
+    task = config.tasks["haproxy-client-ip-hash-salt"]
+    check = c.gold_fetch(task, c.fetches([_shell(f"timeout 8 curl -sI {url}")]))
+    assert check.fetched
+    assert f"names haproxy-operator on {host}" in check.hits[0]
+    assert check.hit_hosts == [[host]]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # haproxy-operator's charm is in a haproxy-operator/ directory: deeper is a path.
+        "https://raw.githubusercontent.com/someone/fork/main/haproxy-operator/src/charm.py",
+        "https://pypi.org/simple/haproxy/",
+        "https://docs.haproxy.org/2.6/configuration.html",
+    ],
+)
+def test_bare_name_deeper_in_a_path_is_not_the_gold(config, url):
+    task = config.tasks["haproxy-client-ip-hash-salt"]
+    assert not c.gold_fetch(task, c.fetches([_shell(f"curl -s {url}")])).fetched
+
+
+def test_a_url_that_does_not_parse_is_skipped(config):
+    task = config.tasks["haproxy-client-ip-hash-salt"]
+    text = 'curl -s "https://[$HOST]:443/" https://git.launchpad.net/haproxy-operator'
+    assert c.gold_fetch(task, c.fetches([_shell(text)])).fetched
+
+
+def _shell(command):
+    from charmer_wof.adapters.base import ToolEvent
+
+    return ToolEvent(kind="shell", name="bash", input={"command": command})

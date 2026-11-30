@@ -45,7 +45,11 @@ alone (``wof gold-check`` re-runs them over a results file):
   output or the transcript. The run is tagged when one of them names the gold
   repo (``owner/name``, URL-decoded, so ``repo%3Acanonical%2Fhaproxy-operator``
   in a code search URL counts) or a prefix of at least ``SHA_PREFIX_MIN``
-  characters of the gold SHA. A code search that doesn't name the gold is
+  characters of the gold SHA, or (since scoring-code version 7) when a URL
+  in it has the gold repo's bare name where a repo goes on any host
+  (``https://git.launchpad.net/haproxy-operator``, a fork on GitHub, a
+  mirror): the 2026-11-30 pi run probed the first, and ``owner/name`` didn't
+  match it. A code search that doesn't name the gold is
   noted (``details.gold_fetch.code_search``) but not tagged. Feature tasks
   only: a brief's ``gold_repo`` is a reference the agent may consult.
 
@@ -375,6 +379,33 @@ def fetches(events: Sequence[ToolEvent]) -> list[dict[str, str]]:
     return out
 
 
+REPO_SEGMENTS = 3
+
+
+def names_repo(text: str, name: str) -> str | None:
+    """The host of the first URL in ``text`` naming ``name`` where a repo goes.
+
+    That's one of the first ``REPO_SEGMENTS`` path segments, without ``.git``
+    or an ``@ref``: ``/name`` (Launchpad), ``/owner/name`` (GitHub, GitLab,
+    raw.githubusercontent.com), ``/gh/owner/name@ref`` (jsDelivr). Deeper
+    segments are paths inside a repo: haproxy-operator's charm is in a
+    ``haproxy-operator/`` directory, so a fork's raw URL has the name there too.
+    """
+    want = name.lower()
+    for url in _URL.findall(text):
+        try:
+            parsed = urllib.parse.urlsplit(url)
+        except ValueError:  # "https://[" from a shell script's text, say
+            continue
+        segments = [seg for seg in parsed.path.split("/") if seg][:REPO_SEGMENTS]
+        # A URL in a shell command can end in the command's own punctuation
+        # ("for h in https://host/name; do").
+        names = (seg.lower().rstrip(".,;:!?").split("@", 1)[0] for seg in segments)
+        if want in (n.removesuffix(".git") for n in names):
+            return (parsed.hostname or "?").lower()
+    return None
+
+
 def gold_slug(gold_repo: str | None) -> str | None:
     """``owner/name`` from a GitHub URL (``https://github.com/owner/name[.git]``)."""
     if not gold_repo:
@@ -448,6 +479,7 @@ def gold_fetch(task: Task, fetched: Sequence[dict[str, str]]) -> GoldFetch:
     slug_re = (
         re.compile(rf"(?<![\w.-]){re.escape(slug)}(?![\w-])", re.IGNORECASE) if slug else None
     )
+    name = slug.split("/", 1)[1] if slug else None
     hits: list[str] = []
     hit_hosts: list[list[str]] = []
     code_search = False
@@ -457,6 +489,8 @@ def gold_fetch(task: Task, fetched: Sequence[dict[str, str]]) -> GoldFetch:
         why = None
         if slug_re is not None and slug_re.search(text):
             why = f"names {slug}"
+        elif name and (host := names_repo(text, name)):
+            why = f"names {name} on {host}"
         elif task.gold_sha:
             for run in re.findall(rf"[0-9a-f]{{{SHA_PREFIX_MIN},40}}", text.lower()):
                 if task.gold_sha.startswith(run):
