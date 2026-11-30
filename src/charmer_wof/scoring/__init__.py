@@ -7,7 +7,7 @@ whenever a change here could move a score, tag or metric for the same agent
 output; don't bump it for refactors that can't.
 """
 
-SCORING_CODE_VERSION = "6"
+SCORING_CODE_VERSION = "7"
 """2 (2026-11-16): the key-oracle-test-failed, no-edits and only-vendored-libs-changed tags.
 3 (2026-11-19): pack (``scoring.pack``): the static tier fails, and is tagged
 ``pack-build-failed``, when ``charmcraft pack`` fails, where version 2 always
@@ -23,7 +23,15 @@ acceptance test was tagged ``gold-copied``); charmlint is baselined against
 the gold (a finding the gold also has isn't a ``lint-regression``); the
 ``acceptance_tests`` sub-check (an edit to a visible acceptance file fails
 static, a reformat is tagged); and the oracle's failure output in
-``tiers.oracle.details``."""
+``tiers.oracle.details``.
+7 (2026-11-30, after the second scheduled run): the ``vendored_libs`` sub-check
+(``charm-lib-not-published``, ``charm-lib-modified``: a lib the agent added or
+changed isn't the one Charmhub publishes); ``acceptance-tests-excluded``; the
+gold-fetch check also matches the gold repo's bare name in a URL on any host;
+the oracle runs with ``--tb=short`` so its failure output has lines whatever
+the charm's ``addopts`` say. The same version starts the prompt's network
+sentence (``workspace.NETWORK_NOTE``; every task's version went up with it),
+so the new series doesn't mix the two prompts."""
 
 
 def scoring_code_version(charmlint: str) -> str:
