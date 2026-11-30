@@ -131,7 +131,7 @@ def test_new_charm_workspace_is_the_starter_alone(tmp_path):
     files = sorted(p.name for p in ws.path.iterdir() if p.name not in (".git", ".wof"))
     assert files == ["CLAUDE.md"]
     assert (ws.path / "CLAUDE.md").read_text() == "# new\nMore.\n"
-    assert ws.prompt == "Write a charm."
+    assert ws.prompt == "Write a charm." + workspace.NETWORK_NOTE
     write(ws.path / "src/charm.py", "import ops\n")
     workspace.snapshot(ws.path)
     assert workspace.changed_paths(ws.path, ws.base_sha) == ["src/charm.py"]

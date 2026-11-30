@@ -86,7 +86,9 @@ def test_prepare_builds_base(tmp_path, gold):
     assert not (d / "tests/unit/test__oracle_feature.py").exists()  # the oracle stays hidden
     assert not (d / "tests/unit/test__oracle_feature_more.py").exists()
     assert ws.prompt == (
-        "Add the feature.\nExtra sentence: tests/unit/test_acceptance_feature.py, "
+        "Add the feature."
+        + workspace.NETWORK_NOTE
+        + "\nExtra sentence: tests/unit/test_acceptance_feature.py, "
         "tests/unit/test_acceptance_feature_more.py."
     )
     assert (d / ".wof/prompt.md").read_text() == ws.prompt + "\n"

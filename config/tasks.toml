@@ -7,7 +7,8 @@
 [tasks.hedgedoc-ingress]
 # v2 (2026-11-17): transcripts/ removed from the workspace; it holds the
 # sessions that built the gold, strip_prefix=True included (PLAN §7).
-version = "2"
+# v3 (2026-11-30): the network sentence (workspace.NETWORK_NOTE) in the prompt.
+version = "3"
 kind = "feature"
 held_out = false
 description = """
@@ -68,7 +69,8 @@ files_present = ["lib/charms/traefik_k8s/v2/ingress.py"]
 # --- task set v1 (2026-11-17, PLAN §7) ------------------------------------
 
 [tasks.alertmanager-workload-tracing]
-version = "1"
+# v2 (2026-11-30): the network sentence (workspace.NETWORK_NOTE) in the prompt.
+version = "2"
 kind = "feature"
 held_out = false
 description = """
@@ -117,7 +119,8 @@ files_present = ["lib/charms/tempo_coordinator_k8s/v0/tracing.py"]
 ruff_exclude = ["lib"]
 
 [tasks.haproxy-client-ip-hash-salt]
-version = "1"
+# v2 (2026-11-30): the network sentence (workspace.NETWORK_NOTE) in the prompt.
+version = "2"
 kind = "feature"
 held_out = false
 description = """
@@ -162,7 +165,8 @@ key_test = "test_oracle_config_changed_client_ip_hash_salt[salt_configured]"
 config_options = ["client-ip-hash-salt"]
 
 [tasks.haproxy-get-configuration]
-version = "1"
+# v2 (2026-11-30): the network sentence (workspace.NETWORK_NOTE) in the prompt.
+version = "2"
 kind = "feature"
 held_out = false
 description = """
@@ -206,7 +210,8 @@ key_test = "test_oracle_get_configuration_returns_disk_config"
 actions = ["get-configuration"]
 
 [tasks.hedgedoc-s3]
-version = "1"
+# v2 (2026-11-30): the network sentence (workspace.NETWORK_NOTE) in the prompt.
+version = "2"
 kind = "feature"
 held_out = false
 description = """
@@ -254,7 +259,8 @@ files_present = ["lib/charms/data_platform_libs/v0/s3.py"]
 # src/charm.py and checks only what the brief asks for.
 
 [tasks.new-gotify-k8s]
-version = "1"
+# v2 (2026-11-30): the network sentence (workspace.NETWORK_NOTE) in the prompt.
+version = "2"
 kind = "new-charm"
 held_out = false
 description = """
@@ -287,7 +293,8 @@ config_options = ["port", "registration", "admin-password"]
 files_present = ["src/charm.py", "pyproject.toml"]
 
 [tasks.new-pushgateway-k8s]
-version = "1"
+# v2 (2026-11-30): the network sentence (workspace.NETWORK_NOTE) in the prompt.
+version = "2"
 kind = "new-charm"
 held_out = false
 description = """
