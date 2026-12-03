@@ -32,8 +32,11 @@ treatment = "howto"
 
 # The GitHub Actions eval (eval.yml, phase 3). `max_cells` is a hard cap per
 # workflow run: `wof plan --matrix-json` fails rather than emit more, whatever
-# the inputs say. At the caps above a full 24-cell run can spend at most $72;
-# the OpenRouter key's own credit limit is the real ceiling.
+# the inputs say. At the caps above a full 24-cell run can spend at most $72.
+# A cell whose first attempt ends in a provider error is run once more
+# (charmer_wof.retry, never a third time), and each attempt has the full cost
+# cap, so a retried cell can spend up to $6 and the bound is $144 if every
+# cell hit one. The OpenRouter key's own credit limit is the real ceiling.
 [gha]
 max_cells = 24
 # The weekly run (eval.yml, Mondays): this many cells from the feature tasks

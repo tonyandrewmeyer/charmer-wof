@@ -59,6 +59,8 @@ def build_record(
     dry_run: bool = False,
     run_id: str | None = None,
     now: dt.datetime | None = None,
+    retried: bool = False,
+    retry_of: str | None = None,
 ) -> RunRecord:
     cell = planned.cell
     task = config.tasks[cell.task]
@@ -100,4 +102,6 @@ def build_record(
         caps=config.plan.caps,
         tiers=tiers,
         artefacts=artefacts or RunArtefacts(),
+        retried=retried,
+        retry_of=retry_of,
     )

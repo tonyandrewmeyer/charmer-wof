@@ -25,6 +25,10 @@ over; adding an optional field usually is not one. Versions:
   version 2 record ``None`` means the repo root; for a version 1 record, look
   the task up by ``(task.id, task.version)`` in the task config. Version 1
   records are still read, and aren't back-filled.
+
+``retried`` and ``retry_of`` (2026-12-03, ``charmer_wof.retry``) are optional
+and didn't bump it: in an older record their absence can only mean what their
+defaults say, no retry.
 """
 
 from __future__ import annotations
@@ -282,6 +286,16 @@ class RunRecord(_Model):
     caps: Caps
     tiers: Tiers
     artefacts: RunArtefacts = Field(default_factory=RunArtefacts)
+    retried: bool = Field(
+        default=False,
+        description="This attempt ended in a provider error and the cell was run once more "
+        "(charmer_wof.retry); the record whose retry_of is this run_id is the cell's result, "
+        "and this one is superseded.",
+    )
+    retry_of: str | None = Field(
+        default=None,
+        description="The run_id of the attempt this one re-ran after a provider error.",
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> RunRecord:
@@ -295,7 +309,16 @@ class RunRecord(_Model):
             raise ValueError("only held-out records are redacted")
         if self.schema_version == 1 and self.task.gold_subdir is not None:
             raise ValueError("schema version 1 records don't carry task.gold_subdir")
+        if self.retried and self.retry_of is not None:
+            raise ValueError("a retry is never retried: retried and retry_of exclude each other")
+        if self.retry_of is not None and self.retry_of == self.run_id:
+            raise ValueError("a record can't be a retry of itself")
         return self
+
+    @property
+    def superseded(self) -> bool:
+        """An attempt a retry replaced: not the cell's result, but kept as what happened."""
+        return self.retried
 
     def all_failure_tags(self) -> list[tuple[str, str]]:
         out = [(tier, tag) for tier, outcome in self.tiers.items() for tag in outcome.failure_tags]

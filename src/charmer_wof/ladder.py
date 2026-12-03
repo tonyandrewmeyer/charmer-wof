@@ -13,15 +13,17 @@ the adapter's result in ``.wof/agent-result.json``), then ``wof score``
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import pathlib
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import uuid
 
-from . import store, workspace
+from . import retry, store, workspace
 from .adapters.base import AdapterResult, HarnessAdapter, get_adapter
 from .config import Config, Task, Treatment
 from .planner import PlannedCell
@@ -179,9 +181,88 @@ def run_agent(
     )
     result.details.setdefault("harness_version", adapter.version())
     result.details.setdefault("cell", cell.id)
+    write_agent_result(ws, result)
+    return result
+
+
+def write_agent_result(ws: workspace.Workspace, result: AdapterResult) -> None:
     out = ws.path / workspace.HARNESS_DIR / AGENT_RESULT
     out.write_text(json.dumps(result.to_json(), indent=1, default=str) + "\n")
-    return result
+
+
+@dataclasses.dataclass(frozen=True)
+class Attempt:
+    """One run of a cell's agent: where it ran and what it reported."""
+
+    ws: workspace.Workspace
+    result: AdapterResult
+    provider_error: bool
+
+
+def run_agent_with_retry(
+    config: Config,
+    planned: PlannedCell,
+    ws: workspace.Workspace,
+    retry_dest: pathlib.Path,
+    *,
+    gold: pathlib.Path | None = None,
+    adapter: HarnessAdapter | None = None,
+    openrouter_key_env: str = "OPENROUTER_API_KEY",
+    hide: list[pathlib.Path] | None = None,
+) -> list[Attempt]:
+    """``run_agent``, and once more on a fresh copy of the workspace after a provider error.
+
+    The prepared workspace is copied to ``retry_dest`` before the first
+    attempt touches it, and the copy is removed again unless it's needed. A
+    second attempt runs only when the first ended in a provider error
+    (``retry.is_provider_error``), under the same caps, and there is never a
+    third, whatever the second's outcome. Each attempt's result says what it
+    was in ``details["retry"]``, which ``score`` turns into the record's
+    ``retried`` and ``retry_of``.
+    """
+    if retry_dest.exists():
+        raise RunError(f"{retry_dest} already exists; the retry needs a fresh copy there")
+    retry_dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(ws.path, retry_dest, symlinks=True)
+    try:
+        first = run_agent(
+            config,
+            planned,
+            ws,
+            gold=gold,
+            adapter=adapter,
+            openrouter_key_env=openrouter_key_env,
+            hide=hide,
+        )
+    except BaseException:
+        shutil.rmtree(retry_dest, ignore_errors=True)
+        raise
+    harness = planned.cell.harness
+    if not retry.is_provider_error(harness, first.exit_reason, first.error):
+        shutil.rmtree(retry_dest)
+        return [Attempt(ws, first, False)]
+    first.details["retry"] = {"attempt": 1, "retried": True, "reason": first.error}
+    write_agent_result(ws, first)
+    second_ws = workspace.load(retry_dest)
+    second = run_agent(
+        config,
+        planned,
+        second_ws,
+        gold=gold,
+        adapter=adapter,
+        openrouter_key_env=openrouter_key_env,
+        hide=hide,
+    )
+    second.details["retry"] = {"attempt": 2, "retry_of_attempt": 1, "reason": first.error}
+    write_agent_result(second_ws, second)
+    return [
+        Attempt(ws, first, True),
+        Attempt(
+            second_ws,
+            second,
+            retry.is_provider_error(harness, second.exit_reason, second.error),
+        ),
+    ]
 
 
 def load_agent_result(ws: workspace.Workspace, cell_id: str) -> AdapterResult:
@@ -204,8 +285,14 @@ def score(
     tiers: tuple[str, ...] = SCORABLE_TIERS,
     gold_lint: dict | None = None,
     without_gold_lint: bool = False,
+    retry_of: str | None = None,
 ) -> RunRecord:
     """Snapshot what the agent left and score it; returns the record (not stored).
+
+    A first attempt that was re-run (``run_agent_with_retry``) is recorded
+    with ``retried``; the re-run needs ``retry_of``, the first attempt's
+    ``run_id``, and is refused without it, so a retry is never stored
+    unlinked.
 
     Tiers not in ``tiers`` are ``not_run``; live (phase 3, still to come) and
     judge (phase 4) always are. A feature task's static tier needs the gold's
@@ -215,6 +302,14 @@ def score(
     unknown = set(tiers) - set(SCORABLE_TIERS)
     if unknown:
         raise RunError(f"unknown tiers {sorted(unknown)}; choose from {list(SCORABLE_TIERS)}")
+    attempt = (result.details.get("retry") or {}).get("attempt", 1)
+    if attempt == 2 and retry_of is None:
+        raise RunError(
+            "this workspace is the cell's second attempt after a provider error: "
+            "pass the first attempt's run_id (--retry-of)"
+        )
+    if attempt != 2 and retry_of is not None:
+        raise RunError("--retry-of is only for a cell's second attempt, and this is its first")
     cell = planned.cell
     task = config.tasks[cell.task]
     if (
@@ -278,6 +373,8 @@ def score(
         harness_version=result.details.get("harness_version"),
         provider=result.provider,
         artefacts=RunArtefacts(prompt=ws.prompt, agent_diff=diff, diff_stats=stats),
+        retried=bool((result.details.get("retry") or {}).get("retried")),
+        retry_of=retry_of,
     )
 
 
@@ -515,14 +612,22 @@ def rescore(
     scoring = scoring_ref(config)
     data = record.model_dump(mode="python")
     data.update(
-        run_id=run_id
-        or uuid.uuid5(uuid.NAMESPACE_URL, f"{record.run_id}/{series_key(scoring)}").hex,
+        run_id=run_id or rescored_id(record.run_id, series_key(scoring)),
         series=series_key(scoring),
         scoring=scoring.model_dump(mode="python"),
         schema_version=2,
     )
+    if record.retry_of is not None:
+        # The first attempt's re-scored record has the id below, so the pair
+        # stays linked in the new series.
+        data["retry_of"] = rescored_id(record.retry_of, series_key(scoring))
     data["tiers"]["static"] = outcome.model_dump(mode="python")
     return RunRecord.model_validate(data)
+
+
+def rescored_id(run_id: str, series: str) -> str:
+    """A re-scored record's ``run_id``, the same each time a record is re-scored into a series."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"{run_id}/{series}").hex
 
 
 class RunError(RuntimeError):
