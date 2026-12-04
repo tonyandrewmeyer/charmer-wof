@@ -129,7 +129,9 @@ def cell_key(cell: Cell) -> CellKey:
 
 
 def record_counts(records: Iterable, series: str) -> collections.Counter[CellKey]:
-    """Stored records per cell (any rep) in ``series``; dry runs don't count.
+    """Stored records per cell (any rep) in ``series``; dry runs don't count, and
+    neither does an attempt a retry superseded (``RunRecord.retried``): the
+    retry is the cell's record, so a provider error doesn't count twice.
 
     ``records`` are ``RunRecord``s, e.g. ``store.iter_records`` of the results
     branch's ``results.jsonl``. Only the current series counts: a new series
@@ -137,7 +139,7 @@ def record_counts(records: Iterable, series: str) -> collections.Counter[CellKey
     """
     out: collections.Counter[CellKey] = collections.Counter()
     for r in records:
-        if r.series == series and not r.dry_run:
+        if r.series == series and not r.dry_run and not r.superseded:
             out[cell_key(r.cell)] += 1
     return out
 

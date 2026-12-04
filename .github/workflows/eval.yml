@@ -13,8 +13,13 @@
 # - agent: per cell, harden-runner in block mode with no GitHub content hosts,
 #          no GitHub token, the OpenRouter key in the agent step only, the gold
 #          and this repo hidden from the agent by the harness's mount namespace.
+#          A cell whose first attempt ends in a provider error (an upstream or
+#          stream error from the model provider, charmer_wof.retry) is run once
+#          more on a fresh copy of the prepared workspace, under the same caps.
 # - score: per cell, no model secrets: static (with charmcraft pack on LXD),
 #          oracle, process and the gold-copy checks. Live and judge stay not_run.
+#          A retried cell gets two records: the first attempt's (`retried`) and
+#          the retry's (`retry_of`, the first's run id).
 # - store: appends the records to the `results` branch, one store at a time.
 #
 # Also callable (workflow_call) so egress-audit.yml can run one cell with the
@@ -394,9 +399,10 @@ jobs:
       matrix: ${{ fromJSON(needs.prep.outputs.matrix) }}
     name: agent ${{ matrix.cell }}
     runs-on: ubuntu-24.04
-    # config/plan.toml caps a run at 30 minutes; plus setup, the generation
-    # lookup (up to ~3.5 minutes) and packing up.
-    timeout-minutes: 55
+    # config/plan.toml caps a run at 30 minutes, and a provider error can mean
+    # a second run (charmer_wof.retry); plus setup, the generation lookup (up to
+    # ~3.5 minutes per attempt) and packing up.
+    timeout-minutes: 95
     permissions: {}
     steps:
       # The agent's own egress is enforced by the adapter, not here: it runs
@@ -478,14 +484,23 @@ jobs:
           export PATH="$W/tools/bin:$W/tools/node/bin:$PATH"
           export UV_PYTHON_INSTALL_DIR="$W/tools/python" UV_PYTHON_DOWNLOADS=never
           # No GitHub credentials of any kind reach the agent (EGRESS.md).
+          # A first attempt that ends in a provider error is run once more in
+          # ws-retry/, a copy of the prepared workspace taken before it ran.
           env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL \
               -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
-            "$W/code/.venv/bin/wof" agent "$CELL" --workspace "$W/ws/$SLUG"
-          rc=$?
+            "$W/code/.venv/bin/wof" agent "$CELL" --workspace "$W/ws/$SLUG" \
+              --retry-workspace "$W/ws-retry/$SLUG" | tee "$W/agent.json"
+          rc=${PIPESTATUS[0]}
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           # A refused or failed agent still hands on its workspace: scoring
           # records whatever it left (or that it left nothing).
           [ "$rc" = 0 ] || echo "::warning::wof agent exited $rc for $CELL"
+          if [ "$rc" = 0 ] && [ "$(jq -r .retried "$W/agent.json")" = true ]; then
+            why="$(jq -r '.attempts[0].error' "$W/agent.json")"
+            again="$(jq -r '.attempts[1] | "\(.exit_reason)\(if .provider_error then ", a provider error again; not retried further" else "" end)"' "$W/agent.json")"
+            echo "::warning::$CELL retried once after a provider error: $why"
+            echo "- \`$CELL\`: retried once after a provider error ($why); the retry ended $again" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Pack up the agent's workspace
         if: always() && steps.agent.outcome != 'skipped'
@@ -497,13 +512,20 @@ jobs:
           cd "$RUNNER_TEMP/wof"
           mkdir -p out
           # The agent's virtualenvs stay behind: scoring builds its own.
-          tar -C ws --zstd --exclude="$SLUG/.venv" --exclude="$SLUG/.tox" \
-            -cf "out/$SLUG.tar.zst" "$SLUG"
-          if [ -f encrypt-output ]; then
-            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:WOF_ARTIFACT_KEY \
-              -in "out/$SLUG.tar.zst" -out "out/$SLUG.tar.zst.enc"
-            rm "out/$SLUG.tar.zst"
-          fi
+          # The retry's workspace, if the cell was retried, goes alongside as
+          # <slug>.retry.tar.zst: the score job scores both.
+          for kind in ws ws-retry; do
+            [ -d "$kind/$SLUG" ] || continue
+            name="$SLUG"
+            [ "$kind" = ws-retry ] && name="$SLUG.retry"
+            tar -C "$kind" --zstd --exclude="$SLUG/.venv" --exclude="$SLUG/.tox" \
+              -cf "out/$name.tar.zst" "$SLUG"
+            if [ -f encrypt-output ]; then
+              openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:WOF_ARTIFACT_KEY \
+                -in "out/$name.tar.zst" -out "out/$name.tar.zst.enc"
+              rm "out/$name.tar.zst"
+            fi
+          done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.agent.outcome != 'skipped'
@@ -556,12 +578,20 @@ jobs:
             openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:WOF_ARTIFACT_KEY \
               -in "$RUNNER_TEMP/gold-lint/$TASK.json.enc" -out "$RUNNER_TEMP/gold-lint/$TASK.json"
           fi
-          if [ -f "$RUNNER_TEMP/in/$SLUG.tar.zst.enc" ]; then
-            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:WOF_ARTIFACT_KEY \
-              -in "$RUNNER_TEMP/in/$SLUG.tar.zst.enc" | tar -C "$RUNNER_TEMP/wof/ws" --zstd -xf -
-          else
-            tar -C "$RUNNER_TEMP/wof/ws" --zstd -xf "$RUNNER_TEMP/in/$SLUG.tar.zst"
-          fi
+          # The first attempt into ws/, and a retry's (if the cell was retried
+          # after a provider error) into ws-retry/.
+          for name in "$SLUG" "$SLUG.retry"; do
+            dest="$RUNNER_TEMP/wof/ws"
+            [ "$name" = "$SLUG.retry" ] && dest="$RUNNER_TEMP/wof/ws-retry"
+            if [ -f "$RUNNER_TEMP/in/$name.tar.zst.enc" ]; then
+              mkdir -p "$dest"
+              openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:WOF_ARTIFACT_KEY \
+                -in "$RUNNER_TEMP/in/$name.tar.zst.enc" | tar -C "$dest" --zstd -xf -
+            elif [ -f "$RUNNER_TEMP/in/$name.tar.zst" ]; then
+              mkdir -p "$dest"
+              tar -C "$dest" --zstd -xf "$RUNNER_TEMP/in/$name.tar.zst"
+            fi
+          done
           rm -rf "$RUNNER_TEMP/in"
 
       # charmcraft and LXD the way concierge-based charm CI sets them up
@@ -592,14 +622,27 @@ jobs:
           # (prep's gold-lint); without one `wof score` refuses, by design.
           export GOLD_LINT=""
           if [ "$KIND" = feature ]; then GOLD_LINT="$RUNNER_TEMP/gold-lint/$TASK.json"; fi
+          # A retried cell (charmer_wof.retry) has its first attempt in ws/ and
+          # the retry in ws-retry/; both are scored, into the same records file,
+          # the retry with the first attempt's run id as --retry-of.
+          export WS="$RUNNER_TEMP/wof/ws/$SLUG" RETRY_OF=""
           # sg: the lxd group membership from the step above, for charmcraft.
           # The single quotes are deliberate: the inner shell expands the env.
           # shellcheck disable=SC2016
-          sg lxd -c '.venv/bin/wof score "$CELL" --workspace "$RUNNER_TEMP/wof/ws/$SLUG" \
+          score='.venv/bin/wof score "$CELL" --workspace "$WS" \
             --tiers static,oracle,process,pack ${GOLD_LINT:+--gold-lint "$GOLD_LINT"} \
-            --results "$RUNNER_TEMP/wof/records/$SLUG.jsonl"' | tee "$RUNNER_TEMP/score.json"
-          jq -r '"- `\(.cell)`: \(.tiers | to_entries | map("\(.key) \(.value)") | join(", "))\(if (.review | length) > 0 then " **REVIEW: \(.review | join(", "))**" else "" end)"' \
-            "$RUNNER_TEMP/score.json" >> "$GITHUB_STEP_SUMMARY"
+            ${RETRY_OF:+--retry-of "$RETRY_OF"} --results "$RUNNER_TEMP/wof/records/$SLUG.jsonl"'
+          # A jq program: the backticks are Markdown for the job summary.
+          # shellcheck disable=SC2016
+          summary='"- `\(.cell)`\(if .retried then " (first attempt, superseded: \(.process_reason))" elif .retry_of then " (the retry)" else "" end): \(.tiers | to_entries | map("\(.key) \(.value)") | join(", "))\(if (.review | length) > 0 then " **REVIEW: \(.review | join(", "))**" else "" end)"'
+          sg lxd -c "$score" | tee "$RUNNER_TEMP/score.json"
+          jq -r "$summary" "$RUNNER_TEMP/score.json" >> "$GITHUB_STEP_SUMMARY"
+          if [ -d "$RUNNER_TEMP/wof/ws-retry/$SLUG" ]; then
+            RETRY_OF="$(jq -r .run_id "$RUNNER_TEMP/score.json")"
+            WS="$RUNNER_TEMP/wof/ws-retry/$SLUG"
+            sg lxd -c "$score" | tee "$RUNNER_TEMP/score-retry.json"
+            jq -r "$summary" "$RUNNER_TEMP/score-retry.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

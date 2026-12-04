@@ -985,6 +985,25 @@
       "title": "Redacted",
       "type": "boolean"
     },
+    "retried": {
+      "default": false,
+      "description": "This attempt ended in a provider error and the cell was run once more (charmer_wof.retry); the record whose retry_of is this run_id is the cell's result, and this one is superseded.",
+      "title": "Retried",
+      "type": "boolean"
+    },
+    "retry_of": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The run_id of the attempt this one re-ran after a provider error.",
+      "title": "Retry Of"
+    },
     "run_id": {
       "title": "Run Id",
       "type": "string"

@@ -234,7 +234,11 @@ def cmd_show(args: argparse.Namespace) -> int:
     groups = store.group_by_series(args.results)
     for series, records in sorted(groups.items()):
         dry = sum(1 for r in records if r.dry_run)
-        print(f"{series}: {len(records)} records ({dry} dry runs)")
+        superseded = sum(1 for r in records if r.superseded)
+        print(
+            f"{series}: {len(records)} records ({dry} dry runs, "
+            f"{superseded} superseded by a retry)"
+        )
     return 0
 
 
@@ -247,6 +251,13 @@ def cmd_gold_check(args: argparse.Namespace) -> int:
             if not line.strip():
                 continue
             record = RunRecord.model_validate_json(line)
+            if record.superseded:
+                # A provider error stopped this attempt and a retry replaced it,
+                # so what it left isn't the cell's work to check.
+                print(
+                    f"{record.run_id} ({record.cell.id}): superseded by a retry", file=sys.stderr
+                )
+                continue
             task = config.tasks.get(record.task.id)
             if task is None:
                 print(f"{record.cell.id}: task not in the config", file=sys.stderr)
@@ -309,18 +320,39 @@ def cmd_agent(args: argparse.Namespace) -> int:
     planned = planner.resolve(config, args.cell)
     try:
         ws = workspace.load(args.workspace.resolve())
-        result = ladder.run_agent(config, planned, ws)
-    except (ladder.RunError, workspace.WorkspaceError, RuntimeError) as e:
+        if args.retry_workspace is None:
+            attempts = [ladder.Attempt(ws, ladder.run_agent(config, planned, ws), False)]
+        else:
+            attempts = ladder.run_agent_with_retry(
+                config, planned, ws, args.retry_workspace.resolve()
+            )
+    except (ladder.RunError, workspace.WorkspaceError, RuntimeError, OSError) as e:
         print(f"agent refused: {e}", file=sys.stderr)
         return 2
+
+    def summary(a: ladder.Attempt) -> dict:
+        r = a.result
+        return {
+            "workspace": str(a.ws.path),
+            "exit_reason": r.exit_reason,
+            "provider_error": a.provider_error,
+            "error": r.error,
+            "turns": r.turns,
+            "cost_usd": r.cost_usd,
+            "provider": r.provider,
+        }
+
+    last = attempts[-1].result
     print(
         json.dumps(
             {
                 "cell": planned.id,
-                "exit_reason": result.exit_reason,
-                "turns": result.turns,
-                "cost_usd": result.cost_usd,
-                "provider": result.provider,
+                "exit_reason": last.exit_reason,
+                "turns": last.turns,
+                "cost_usd": last.cost_usd,
+                "provider": last.provider,
+                "retried": len(attempts) > 1,
+                "attempts": [summary(a) for a in attempts],
             }
         )
     )
@@ -349,6 +381,7 @@ def cmd_score(args: argparse.Namespace) -> int:
             tiers=tiers,
             gold_lint=gold_lint,
             without_gold_lint=args.no_gold_lint,
+            retry_of=args.retry_of,
         )
     except (ladder.RunError, workspace.WorkspaceError, OSError, ValueError) as e:
         print(f"score refused: {e}", file=sys.stderr)
@@ -363,6 +396,9 @@ def cmd_score(args: argparse.Namespace) -> int:
                 "series": record.series,
                 "tiers": {name: t.status for name, t in record.tiers.items()},
                 "review": flagged,
+                "retried": record.retried,
+                "retry_of": record.retry_of,
+                "process_reason": record.tiers.process.reason,
                 "results": str(args.results),
             }
         )
@@ -592,6 +628,13 @@ def parser() -> argparse.ArgumentParser:
     )
     s.add_argument("cell")
     s.add_argument("--workspace", type=pathlib.Path, required=True)
+    s.add_argument(
+        "--retry-workspace",
+        type=pathlib.Path,
+        help="where to keep a fresh copy of the prepared workspace, and run the cell once "
+        "more in it if the first attempt ends in a provider error (charmer_wof.retry); "
+        "removed when there's no retry",
+    )
     s.set_defaults(func=cmd_agent)
 
     s = sub.add_parser(
@@ -606,6 +649,12 @@ def parser() -> argparse.ArgumentParser:
         "live and judge are always not_run",
     )
     s.add_argument("--results", type=pathlib.Path, required=True)
+    s.add_argument(
+        "--retry-of",
+        metavar="RUN_ID",
+        help="the first attempt's run_id, when scoring a cell's second attempt after a "
+        "provider error (required then, refused otherwise)",
+    )
     g = s.add_mutually_exclusive_group()
     g.add_argument(
         "--gold-lint",
