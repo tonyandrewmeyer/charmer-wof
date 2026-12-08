@@ -21,6 +21,29 @@ _HELP_KINDS = {"read", "search", "shell", "skill"}
 _CAP_TAGS = {"turn_cap": "turn-cap", "time_cap": "time-cap", "cost_cap": "cost-cap"}
 
 
+def response_tags(adapter_details: dict) -> list[str]:
+    """Tags read from the adapter's details alone, so ``rescore`` can add them to a stored record.
+
+    ``output-truncated``: a response stopped at the output limit (``length``, in
+    pi's and omp's ``stop_reasons`` and OpenCode's ``finish_reasons``).
+    ``tool-calls-as-text``: the final message made no tool call but has a
+    model's own tool-call syntax in its text (``_common.TOOL_CALL_MARKUP``), so
+    the calls it meant never ran. Records from before scoring code 8 have no
+    ``final_message`` and can't get this tag.
+    """
+    tags = []
+    reasons = {
+        **(adapter_details.get("stop_reasons") or {}),
+        **(adapter_details.get("finish_reasons") or {}),
+    }
+    if reasons.get("length"):
+        tags.append("output-truncated")
+    final = adapter_details.get("final_message") or {}
+    if final.get("tool_call_markup") and not final.get("tool_calls"):
+        tags.append("tool-calls-as-text")
+    return tags
+
+
 def process_outcome(
     result: AdapterResult,
     treatment: Treatment,
@@ -54,6 +77,7 @@ def process_outcome(
         tags.append(_CAP_TAGS[result.exit_reason])
     if changed is not None and not changed:
         tags.append("no-edits")
+    tags += response_tags(result.details)
     fetched = contamination.fetches(result.events)
     fetch_check = contamination.gold_fetch(task, fetched) if task is not None else None
     if fetch_check is not None and fetch_check.fetched:

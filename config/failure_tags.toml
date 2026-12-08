@@ -148,6 +148,14 @@ description = "The run hit the per-run dollar cap."
 tiers = ["process"]
 description = "The agent changed nothing in the workspace (without saying it gave up)."
 
+[tags.output-truncated]
+tiers = ["process"]
+description = "A model response stopped at the output limit (stop reason length), so it was cut off, not finished. The run can still record completed."
+
+[tags.tool-calls-as-text]
+tiers = ["process"]
+description = "The final message made no tool call but has the model's own tool-call syntax in its text: the provider didn't turn it into tool calls, so the change it meant to make never reached the workspace."
+
 [tags.only-vendored-libs-changed]
 tiers = ["static"]
 description = "Every change is under lib/ (fetched or edited charm libraries); the charm's own code is untouched."
