@@ -540,7 +540,10 @@ def rescore(
     Everything else (ruff, pack, the declared checks, the oracle, process) is
     kept as recorded: none of it changed in scoring code 6, except that the
     oracle's failure output can't be recovered (there was none for a passing
-    oracle). The new record is in the current series, keeps ``created_at``,
+    oracle). The process tier also gets scoring code 8's tags that its stored
+    adapter details allow (``process.response_tags``): ``output-truncated``
+    from the stop reasons, and ``tool-calls-as-text`` only for a record that
+    already kept its final message. The new record is in the current series, keeps ``created_at``,
     gets a new ``run_id`` (so ``wof store`` doesn't skip it as stored), and
     says what it came from in ``tiers.static.details.rescored_from``.
     """
@@ -622,6 +625,15 @@ def rescore(
         # stays linked in the new series.
         data["retry_of"] = rescored_id(record.retry_of, series_key(scoring))
     data["tiers"]["static"] = outcome.model_dump(mode="python")
+    proc = data["tiers"].get("process")
+    if proc and proc.get("status") != "not_run":
+        adapter_details = (proc.get("details") or {}).get("adapter") or {}
+        kept = [
+            t
+            for t in proc.get("failure_tags") or []
+            if t not in ("output-truncated", "tool-calls-as-text")
+        ]
+        proc["failure_tags"] = kept + process.response_tags(adapter_details)
     return RunRecord.model_validate(data)
 
 

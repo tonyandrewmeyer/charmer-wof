@@ -39,6 +39,52 @@ HIDE_FAILED = 97
 
 GENERATION_URL = "https://openrouter.ai/api/v1/generation?id={id}"
 
+# A model's own tool-call syntax, which a provider is meant to turn into
+# structured tool calls. Seen in a final message with no tool call, it means
+# the calls reached the harness as text and never ran (DeepSeek V4 Pro's DSML,
+# 2026-12-07). The others are the native syntaxes of models we run or may.
+TOOL_CALL_MARKUP = {
+    "deepseek-dsml": "<\uff5cDSML\uff5cinvoke",
+    "deepseek-v3": "<\uff5ctool\u2581call\u2581begin\uff5c>",
+    "kimi": "<|tool_call_begin|>",
+    "hermes": "<tool_call>",
+}
+
+# How much of the final message a record keeps: its start and its end, since
+# a long final message usually opens with an ordinary plan and fails at the end.
+FINAL_TEXT_HEAD = 1000
+FINAL_TEXT_TAIL = 1000
+
+
+def clip_middle(text: str, head: int = FINAL_TEXT_HEAD, tail: int = FINAL_TEXT_TAIL) -> str:
+    """``text`` with its middle left out when it's longer than ``head`` plus ``tail``."""
+    if len(text) <= head + tail:
+        return text
+    return (
+        f"{text[:head]}\n[... {len(text) - head - tail} characters left out ...]\n{text[-tail:]}"
+    )
+
+
+def final_message(msg: dict[str, Any]) -> dict[str, Any]:
+    """What a record keeps of a pi or omp assistant message, for the run's last one.
+
+    The text (clipped), its length, the stop reason, how many structured tool
+    calls it made, and which tool-call syntaxes appear in its full text.
+    """
+    content = msg.get("content")
+    parts = content if isinstance(content, list) else []
+    text = "".join(
+        str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("type") == "text"
+    )
+    calls = sum(1 for p in parts if isinstance(p, dict) and p.get("type") == "toolCall")
+    return {
+        "stop_reason": msg.get("stopReason"),
+        "tool_calls": calls,
+        "text_chars": len(text),
+        "tool_call_markup": sorted(k for k, m in TOOL_CALL_MARKUP.items() if m in text),
+        "text": clip_middle(text),
+    }
+
 
 class AdapterError(RuntimeError):
     """The adapter refused to run (or couldn't set the run up)."""

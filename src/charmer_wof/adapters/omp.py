@@ -110,6 +110,8 @@ class ParsedRun:
     response_ids: list[str] = dataclasses.field(default_factory=list)
     models: list[str] = dataclasses.field(default_factory=list)
     stop_reasons: list[str] = dataclasses.field(default_factory=list)
+    final: dict[str, Any] | None = None
+    """The last assistant message, as ``_common.final_message`` keeps it."""
     errors: list[str] = dataclasses.field(default_factory=list)
     notices: list[str] = dataclasses.field(default_factory=list)
     tool_errors: int = 0
@@ -170,6 +172,7 @@ class ParsedRun:
         model = msg.get("model")
         if model and model not in self.models:
             self.models.append(model)
+        self.final = _common.final_message(msg)
         stop = msg.get("stopReason")
         if stop:
             self.stop_reasons.append(stop)
@@ -457,6 +460,7 @@ class OmpAdapter:
                 "omp_exit_code": rc,
                 "requests": len(parsed.response_ids),
                 "stop_reasons": dict(collections.Counter(parsed.stop_reasons)),
+                "final_message": parsed.final,
                 "tool_errors": parsed.tool_errors,
                 "retries": parsed.retries,
                 "compactions": parsed.compactions,
