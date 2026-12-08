@@ -532,7 +532,9 @@ jobs:
         with:
           name: wof-out-${{ matrix.slug }}
           path: ${{ runner.temp }}/wof/out/
-          retention-days: 3
+          # Long enough to read a cell's transcript after a run nobody watched
+          # (three weeks covers the end-of-year break's runs).
+          retention-days: 21
           compression-level: 0
           if-no-files-found: error
 
