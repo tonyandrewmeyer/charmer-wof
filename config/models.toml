@@ -9,7 +9,7 @@
 #                  the run is recorded per run either way.
 #   reasoning_effort  optional OpenRouter reasoning.effort: none | minimal |
 #                  low | medium | high | xhigh | max. Unset (the default, and
-#                  both models below) means the provider's default: the
+#                  GLM-5.3 below) means the provider's default: the
 #                  adapters send an effort only when it's set (PLAN §8,
 #                  2026-11-14), except omp, which always sends one (HARNESS.md
 #                  "omp"). The value goes in the record's model.reasoning_effort.
@@ -33,3 +33,7 @@ openrouter_id = "deepseek/deepseek-v4-pro-0813"
 tier = "open-weight"
 dated = true
 providers = []
+# Pinned 2026-12-10. With no effort sent, reasoning was on in some pi and
+# OpenCode runs and off in others (0 reasoning tokens), while omp always asked
+# for high. high is also the default_effort OpenRouter lists for the model.
+reasoning_effort = "high"
