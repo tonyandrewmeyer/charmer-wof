@@ -266,8 +266,9 @@ def test_smoke_records_rescored(config):
 # --- reasoning_effort in the record ---------------------------------------------------
 
 
-def test_models_leave_reasoning_effort_unset(config):
-    assert {m.reasoning_effort for m in config.models.values()} == {None}
+def test_only_deepseek_pins_a_reasoning_effort(config):
+    efforts = {key: m.reasoning_effort for key, m in config.models.items()}
+    assert efforts == {"glm-5-3": None, "deepseek-v4-pro": "high"}
 
 
 def test_record_carries_reasoning_effort(config, tmp_path):
