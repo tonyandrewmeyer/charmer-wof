@@ -12,8 +12,8 @@ from charmer_wof.schema import Cell
 def test_full_expansion(config):
     cells = planner.expand(config)
     # (hedgedoc-ingress x 5 treatments + 4 feature tasks x {none, tests-target}
-    # + 2 new-charm briefs x none) x 3 harnesses x 2 models x 3 reps
-    assert len(cells) == (5 + 4 * 2 + 2) * 3 * 2 * 3
+    # + 2 new-charm briefs x none) x 3 harnesses x 4 models x 3 reps
+    assert len(cells) == (5 + 4 * 2 + 2) * 3 * 4 * 3
     assert len({c.id for c in cells}) == len(cells)
     assert cells == planner.expand(config)  # stable order
 

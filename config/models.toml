@@ -14,7 +14,7 @@
 #                  2026-11-14), except omp, which always sends one (HARNESS.md
 #                  "omp"). The value goes in the record's model.reasoning_effort.
 #
-# The two below are the hosted open-weight models from the §9 matrix
+# The first two below are the hosted open-weight models from the §9 matrix
 # (research/2026-10-20-agents-writing-charms/harness/matrix-cloud.txt).
 
 [models.glm-5-3]
@@ -36,4 +36,29 @@ providers = []
 # Pinned 2026-12-10. With no effort sent, reasoning was on in some pi and
 # OpenCode runs and off in others (0 reasoning tokens), while omp always asked
 # for high. high is also the default_effort OpenRouter lists for the model.
+reasoning_effort = "high"
+
+# The two below were added on 2026-12-15 to check the price-to-quality result in
+# https://discourse.charmhub.io/t/benchmarking-llms-in-charming/21133 against
+# the hidden tests. Both are pinned to high, as DeepSeek V4 Pro is, so the
+# harnesses ask for the same thing.
+
+[models.deepseek-v4-1-flash]
+# Already dated: canonical_slug deepseek/deepseek-v4.1-flash-20261017. This is
+# the release that post tested; OpenRouter also lists a newer one, -1214.
+openrouter_id = "deepseek/deepseek-v4.1-flash-1017"
+tier = "open-weight"
+dated = true
+providers = []
+reasoning_effort = "high"
+
+[models.kimi-k3-1-pro]
+# OpenRouter lists the model as moonshotai/kimi-k3.1-pro with this
+# canonical_slug, and its endpoints API resolves the dated slug (2026-12-15).
+openrouter_id = "moonshotai/kimi-k3.1-pro-20261023"
+tier = "open-weight"
+dated = true
+providers = []
+# OpenRouter's default effort for this model is max. high keeps it level with
+# the DeepSeek models and gives it more room under the 30-minute cap.
 reasoning_effort = "high"

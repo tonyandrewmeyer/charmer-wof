@@ -266,9 +266,14 @@ def test_smoke_records_rescored(config):
 # --- reasoning_effort in the record ---------------------------------------------------
 
 
-def test_only_deepseek_pins_a_reasoning_effort(config):
+def test_every_model_but_glm_pins_a_reasoning_effort(config):
     efforts = {key: m.reasoning_effort for key, m in config.models.items()}
-    assert efforts == {"glm-5-3": None, "deepseek-v4-pro": "high"}
+    assert efforts == {
+        "glm-5-3": None,
+        "deepseek-v4-pro": "high",
+        "deepseek-v4-1-flash": "high",
+        "kimi-k3-1-pro": "high",
+    }
 
 
 def test_record_carries_reasoning_effort(config, tmp_path):
