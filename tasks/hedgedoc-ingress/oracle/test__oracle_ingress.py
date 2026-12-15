@@ -45,7 +45,7 @@ def _peers() -> set:
 
         meta = yaml.safe_load(pathlib.Path("charmcraft.yaml").read_text()) or {}
         return {testing.PeerRelation(name) for name in (meta.get("peers") or {})}
-    except Exception:  # noqa: BLE001
+    except Exception:
         return set()
 
 
@@ -155,13 +155,16 @@ def test_oracle_relation_broken_falls_back_to_config(ctx, container):
 def test_oracle_requirer_publishes_model_name_and_port(ctx, container):
     ingress = _ingress("http://traefik.example.com/mymodel-hedgedoc-k8s")
     state = testing.State(
-        leader=True, containers={container}, relations={ingress, *_peers()}, model=testing.Model("mymodel")
+        leader=True,
+        containers={container},
+        relations={ingress, *_peers()},
+        model=testing.Model("mymodel"),
     )
     out = ctx.run(ctx.on.relation_changed(ingress), state)
     data = {k: _bag(v) for k, v in out.get_relation(ingress.id).local_app_data.items()}
     assert data.get("model") == "mymodel"
     assert data.get("name") == "hedgedoc-k8s"
-    assert int(data.get("port")) == 3000
+    assert str(data.get("port")) == "3000"
 
 
 def test_oracle_requirer_asks_traefik_to_strip_the_prefix(ctx, container):

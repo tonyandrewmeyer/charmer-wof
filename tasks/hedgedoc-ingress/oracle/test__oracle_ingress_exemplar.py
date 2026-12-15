@@ -3,11 +3,8 @@
 
 """The exemplar's own ingress tests, used as the T2 oracle."""
 
-import dataclasses
 import json
-import urllib.parse
 
-import ops
 import pytest
 from ops import testing
 
