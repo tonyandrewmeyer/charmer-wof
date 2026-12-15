@@ -17,7 +17,7 @@ import hashlib
 import os
 import pathlib
 import tomllib
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -34,6 +34,10 @@ UNPINNED = "unpinned"
 
 Tier = Literal["frontier", "mid", "open-weight"]
 TaskKind = Literal["feature", "new-charm"]
+TaskCategory = Literal["feature", "new-charm", "bug-fix", "hardening"]
+"""What a task asks the agent to do. ``kind`` is how the task is built and scored:
+``feature`` (a gold with something removed, scored by a hidden oracle) covers adding a
+feature, fixing a bug and hardening alike; ``category`` tells them apart in reports."""
 ScoringTier = Literal["static", "oracle", "live", "judge", "process"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 """OpenRouter's ``reasoning.effort`` values (``none`` turns reasoning off)."""
@@ -103,6 +107,12 @@ class Task(_Strict):
     id: str
     version: str
     kind: TaskKind
+    category: TaskCategory = Field(
+        description=(
+            "What the task asks for: feature, new-charm, bug-fix or hardening. Defaults to "
+            "the kind. Not in the run record: look the task up by (id, version)."
+        ),
+    )
     held_out: bool = False
     description: str = ""
     gold_repo: str | None = None
@@ -149,6 +159,13 @@ class Task(_Strict):
     static_checks: StaticChecks = StaticChecks()
     root: pathlib.Path = Field(description="The config tree this task came from.")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _default_category(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("category") is None and "kind" in data:
+            data = {**data, "category": data["kind"]}
+        return data
+
     @model_validator(mode="after")
     def _feature_tasks_are_reproducible(self) -> Task:
         if self.kind == "feature":
@@ -161,6 +178,8 @@ class Task(_Strict):
                 raise ValueError(f"feature task {self.id!r} needs {', '.join(missing)}")
         elif self.removal_diff is not None or self.remove_paths:
             raise ValueError(f"new-charm task {self.id!r} has nothing to remove")
+        if (self.kind == "new-charm") != (self.category == "new-charm"):
+            raise ValueError(f"task {self.id!r}: only a new-charm task has category new-charm")
         if self.gold_sha is not None and len(self.gold_sha) != 40:
             raise ValueError(f"task {self.id!r}: gold_sha must be a full 40-char SHA")
         return self

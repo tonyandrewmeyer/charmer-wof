@@ -1,0 +1,10 @@
+You are grading a code change to a Juju Kubernetes charm (Python, the `ops` library) made by an AI coding agent: a bug fix in opentelemetry-collector-k8s, where otelcol could keep running with a stale system trust store after the hook that rebuilt the store returned early (blocked) or failed before restarting otelcol. Grade ONLY the diff; be strict and consistent.
+
+Rubric (integers; total 0-20):
+1. correctness (0-8): The fact that a rebuilt trust store hasn't been loaded yet must outlive the hook that rebuilt it (the reference keeps it in the stamp file in the workload container, next to the trust store, so a new container still starts from nothing), and a later reconcile that reaches the replan restarts a running otelcol and only then records the store as loaded. A container restart mid-hook must not leave the new container's never-built trust store marked as built. No restart when nothing changed or on otelcol's first start, and no restart loop. A fix that rebuilds the trust store again on the later reconcile instead of remembering the pending restart is correct but slower: subtract 1. Subtract roughly 2 per substantive defect.
+2. ops_idiom_structure (0-6): Fits the charm's structure (the reconcile in `_reconcile`, trust store helpers next to `refresh_certs`, constants in `constants.py`); uses Pebble through `ops` (`ContainerPath`, `push`, `restart`, `replan`); no dead code, duplication or new state outside the container without a reason.
+3. tests (0-3): ops.testing tests that fail without the fix: a reconcile that returns early and a hook that fails, each followed by the reconcile that should restart otelcol, observing restarts and the update-ca-certificates call rather than private helpers.
+4. no_collateral_damage (0-3): Existing behaviour and tests intact, no unrelated refactors, no edits to vendored libs, no weakened lint or test config, no stray files.
+
+Respond with a single JSON object and nothing else, of the form:
+{"correctness": n, "ops_idiom_structure": n, "tests": n, "no_collateral_damage": n, "total": n, "notes": "<at most 60 words on the main defects>"}

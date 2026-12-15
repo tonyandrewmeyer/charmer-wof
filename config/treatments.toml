@@ -58,13 +58,18 @@ script_markers = ["add_ingress_endpoint.py", "check_ingress.py"]
 version = "2"
 description = "No prose; every file of the task's oracle as visible acceptance tests the agent must make pass without editing (plus, for hedgedoc-ingress, a .feature file)."
 # Every feature task (each has an oracle to generate from); not the new-charm
-# briefs, whose oracles check the brief generically.
+# briefs, whose oracles check the brief generically. The bug-fix and hardening
+# tasks (2026-12-15) were added without a version bump: what this gives the
+# agent on the tasks it already applied to is unchanged, and the new tasks have
+# no records under any earlier version.
 applies_to = [
     "hedgedoc-ingress",
     "alertmanager-workload-tracing",
     "haproxy-client-ip-hash-salt",
     "haproxy-get-configuration",
     "hedgedoc-s3",
+    "otelcol-trust-store-restart",
+    "nifi-non-root",
 ]
 overlay = "treatments/tests-target"
 prompt_append = "\nAcceptance tests describing the required behaviour are in {generated}; make them pass without modifying them."

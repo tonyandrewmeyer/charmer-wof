@@ -19,8 +19,8 @@ def test_dry_run_writes_schema_valid_record(tmp_path, config):
 def test_cli_plan(capsys):
     assert cli.main(["plan", "--dry-run", "--harness", "pi", "--model", "glm-5-3"]) == 0
     out = capsys.readouterr().out.splitlines()
-    # (5 for hedgedoc-ingress + 2 for each of 4 feature tasks + 1 per brief) x 3 reps
-    assert len(out) == (5 + 4 * 2 + 2) * 3
+    # (5 for hedgedoc-ingress + 2 for each of 6 other feature tasks + 1 per brief) x 3 reps
+    assert len(out) == (5 + 6 * 2 + 2) * 3
     assert cli.main(["plan"]) == 2
 
 

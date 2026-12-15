@@ -5,7 +5,7 @@
 
 A Warrant of Fitness for agents writing [Juju](https://canonical.com/juju) charms, run on a schedule.
 
-Each run gives a coding agent a charming task, such as putting a removed feature back into a real charm or writing a new charm from a brief, and scores what it leaves behind. Repeating the same tasks over time shows how the choice of harness, model, and help (a how-to guide, a skill, visible acceptance tests) changes the result.
+Each run gives a coding agent a charming task, such as putting a removed feature back into a real charm, fixing a reported bug in one, making one run without root, or writing a new charm from a brief, and scores what it leaves behind. Repeating the same tasks over time shows how the choice of harness, model, and help (a how-to guide, a skill, visible acceptance tests) changes the result.
 
 ## Using `wof`
 
