@@ -1,7 +1,17 @@
-# Dry-run and local results; the real store lives elsewhere (PLAN §5).
+# Dry-run and local results. The real store is the results branch.
 scratch/
-.venv/
 
-# Committed here (the root .gitignore of the staging repo ignores it): the
-# package moves to its own repo, and dependabot reads it.
+# Python.
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.whl
+build/
+dist/
+.coverage
+.pytest_cache/
+.ruff_cache/
+
+# Committed here, because CI installs from it and dependabot reads it.
 !uv.lock
