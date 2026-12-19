@@ -13,6 +13,8 @@ def test_package_config_loads(config):
         "haproxy-client-ip-hash-salt",
         "haproxy-get-configuration",
         "hedgedoc-s3",
+        "otelcol-trust-store-restart",
+        "nifi-non-root",
         "new-gotify-k8s",
         "new-pushgateway-k8s",
     }
@@ -30,6 +32,26 @@ def test_task_records_what_phase_0_asks_for(config):
     assert task.path(task.prompt).is_file()
     assert all(task.path(f).is_file() for f in task.oracle.files)
     assert task.oracle.command[0] == "uv"
+
+
+def test_category_defaults_to_the_kind(config):
+    categories = {t.id: t.category for t in config.tasks.values()}
+    assert categories["hedgedoc-ingress"] == "feature"
+    assert categories["new-gotify-k8s"] == "new-charm"
+    # Built and scored like feature tasks, so in the weekly sample, but told apart.
+    assert config.tasks["otelcol-trust-store-restart"].kind == "feature"
+    assert categories["otelcol-trust-store-restart"] == "bug-fix"
+    assert config.tasks["nifi-non-root"].kind == "feature"
+    assert categories["nifi-non-root"] == "hardening"
+
+
+def test_only_new_charm_tasks_have_the_new_charm_category(tmp_path):
+    copy_package_tree(tmp_path)
+    tasks = tmp_path / "config" / "tasks.toml"
+    text = tasks.read_text()
+    tasks.write_text(text.replace('category = "bug-fix"', 'category = "new-charm"'))
+    with pytest.raises(ConfigError, match="category new-charm"):
+        load_config([tmp_path])
 
 
 def test_models_are_pinned_where_dated(config):
