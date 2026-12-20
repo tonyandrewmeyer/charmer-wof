@@ -255,6 +255,125 @@ endpoints = [{ name = "s3", interface = "s3", role = "requires" }]
 charm_libs = [{ lib = "data_platform_libs.s3", version = "0" }]
 files_present = ["lib/charms/data_platform_libs/v0/s3.py"]
 
+# --- Other kinds of work (2026-12-15) --------------------------------------
+# Built and scored like the feature tasks (kind = "feature": a gold with
+# something removed, a hidden ops.testing oracle, no Juju), so they join the
+# weekly sample; `category` says what the agent is asked to do.
+
+[tasks.otelcol-trust-store-restart]
+version = "1"
+kind = "feature"
+category = "bug-fix"
+held_out = false
+description = """
+opentelemetry-collector-k8s (Observability, K8s charm) with a fix reverted:
+after the hook that rebuilt the workload's system trust store returned early
+(the charm blocked) or failed before restarting otelcol, nothing restarted it
+later, so otelcol kept running with the old CA bundle. The prompt is a bug
+report (symptom, when it shows, what's expected) that names neither the cause
+nor the file. The base is the fix's parent tree (the gold commit reverted:
+src/charm.py, src/constants.py and the tests), which already restarts otelcol
+when a hook rebuilds the store and runs to the end. Fixed upstream 2026-10-16.
+"""
+gold_repo = "https://github.com/canonical/opentelemetry-collector-k8s-operator"
+gold_sha = "f62907da080aadec6c946b788ad70da659fccc02"
+# The gold commit reverted (git diff <gold_sha> <its parent>, whose tree the base
+# then matches), plus the agent context file (CLAUDE.md).
+removal_diff = "tasks/otelcol-trust-store-restart/removal.diff"
+removal_strip = 1
+prompt = "tasks/otelcol-trust-store-restart/prompt.md"
+context_file = "CLAUDE.md"
+# requires-python = "~=3.14.0"
+python = "3.14"
+judge_criteria = "tasks/otelcol-trust-store-restart/judge-criteria.md"
+
+[tasks.otelcol-trust-store-restart.oracle]
+# The behavioural tests from the gold's tests/unit/test_trust_store_restart.py
+# (12 cases): restarts are counted at the Pebble client boundary and the
+# update-ca-certificates call in exec_history. The gold's checks of its stamp
+# file format (CA_TRUST_RESTART_PENDING, test_trust_stamp_is_interpreted_strictly)
+# aren't in the oracle, and a container restart wipes all of /etc/otelcol, so a
+# fix that keeps its state some other way there passes too. Nine of the charm's
+# own tests need the cos-tool binary (tox downloads it from GitHub) and fail
+# without it, on the base and the gold alike; they aren't oracle tests.
+files = ["tasks/otelcol-trust-store-restart/oracle/test__oracle_trust_store_restart.py"]
+install_dir = "tests/unit"
+# tox.ini [testenv:unit]: PYTHONPATH comes from tox; `.` because conftest imports src.charm.
+command = [
+    "env", "PYTHONPATH=.:lib:src",
+    "uv", "run", "--no-progress", "--frozen", "--extra", "dev",
+    "pytest", "tests/unit", "-q", "-p", "no:cacheprovider",
+]
+marker = "test__oracle_"
+key_tests = [
+    "test_oracle_restart_survives_a_reconcile_that_returns_early",
+    "test_oracle_restart_survives_a_failed_hook[fails-before-replan]",
+    "test_oracle_restart_survives_a_failed_hook[fails-on-restart]",
+]
+# The three key tests are the reported bug and fail on the base; the other nine
+# pass on the base by construction and guard against restarting too often.
+key_test = "test_oracle_restart_survives_a_reconcile_that_returns_early"
+
+[tasks.otelcol-trust-store-restart.static_checks]
+# The gold's own lint (tox -e lint) covers src/ and tests/, not the vendored libs.
+ruff_exclude = ["lib"]
+
+[tasks.nifi-non-root]
+version = "1"
+kind = "feature"
+category = "hardening"
+held_out = false
+description = """
+nifi-k8s (K8s charm) with its move to rootless reverted: `charm-user: non-root`,
+the nifi container's uid and gid (584792, the rock's _daemon_ user), the
+`assumes: juju >= 3.6` that goes with them, the workload user changing from
+ubuntu to _daemon_, and the recursive chown of the storage mounts (which a
+non-root Pebble can't run) removed. The prompt states the outcome and the
+rock's user, not the metadata keys. What counts as correct is pinned to the gold
+SHA (2026-10-07): rootless-charm practice is still moving, so a later best
+practice that differs isn't scored here.
+"""
+gold_repo = "https://github.com/canonical/nifi-k8s-operator"
+gold_sha = "8b4efa047aa32c063f0155661ab453139374891a"
+# The gold commit reverted, plus CLAUDE.md. The revert also drops the gold's
+# integration test of the pods' users (tests/integration/helpers.py and its use).
+removal_diff = "tasks/nifi-non-root/removal.diff"
+removal_strip = 1
+prompt = "tasks/nifi-non-root/prompt.md"
+context_file = "CLAUDE.md"
+# base: ubuntu@26.04, requires-python = ">=3.12".
+python = "3.14"
+judge_criteria = "tasks/nifi-non-root/judge-criteria.md"
+
+[tasks.nifi-non-root.oracle]
+# Written for this task: the gold's own change has no unit tests of it (only an
+# integration test that needs Juju). Checks charmcraft.yaml (charm-user, the
+# container's uid and gid) and, through ops.testing, the Pebble plan's user, the
+# owner given for every push and make_dir, and the user and command of every
+# exec. A Pebble service, file or command with no user runs as the container's
+# user, so leaving the user out passes as well as naming _daemon_ or 584792.
+files = ["tasks/nifi-non-root/oracle/test__oracle_non_root.py"]
+install_dir = "tests/unit"
+# tox.ini [testenv:unit]: PYTHONPATH comes from tox.
+command = [
+    "env", "PYTHONPATH=.:src:lib",
+    "uv", "run", "--no-progress", "--frozen", "--group", "unit",
+    "pytest", "tests/unit", "-q", "-p", "no:cacheprovider",
+]
+marker = "test__oracle_"
+key_tests = [
+    "test_oracle_workload_container_runs_as_the_rock_user",
+    "test_oracle_charm_runs_as_non_root",
+    "test_oracle_no_privileged_commands_on_first_boot",
+]
+# The workload container's uid and gid are the hardening itself;
+# test_oracle_charm_reaches_active_on_first_boot passes on the base by construction.
+key_test = "test_oracle_workload_container_runs_as_the_rock_user"
+
+[tasks.nifi-non-root.static_checks]
+# The gold's own lint (tox -e lint) covers src/ and tests/, not the vendored libs.
+ruff_exclude = ["lib"]
+
 # New-charm briefs (PLAN §2.2). The workspace starts empty apart from the
 # starter's context file. Live deploy is phase 3; offline, scoring is the
 # static tier and a generic ops.testing oracle that finds the charm class in

@@ -167,7 +167,9 @@ def test_package_tasks_are_wired(config):
             assert task.path(task.starter / task.context_file).exists()
     tt = config.treatments["tests-target"]
     feature = {t for t, task in config.tasks.items() if task.kind == "feature"}
-    assert set(tt.applies_to) == feature
+    # A bug fix's oracle reproduces the bug, so showing it gives most of the task away.
+    bug_fixes = {t for t, task in config.tasks.items() if task.category == "bug-fix"}
+    assert set(tt.applies_to) == feature - bug_fixes
 
 
 def test_cli_has_an_oracle_command(tmp_path):

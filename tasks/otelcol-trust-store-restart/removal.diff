@@ -1,0 +1,737 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+new file mode 100644
+index 0000000..e284b08
+--- /dev/null
++++ b/CLAUDE.md
+@@ -0,0 +1,19 @@
++# opentelemetry-collector-k8s
++
++A Kubernetes charm for the OpenTelemetry Collector (otelcol), written with the
++`ops` library. The charm source is in `src/` (`charm.py` reconciles the unit
++on every event, `integrations.py` handles the relations, `config_builder.py`
++and `config_manager.py` render otelcol's configuration, `constants.py` holds
++paths and names), unit tests (ops.testing / Scenario) in `tests/unit/`,
++integration tests in `tests/integration/`. Charm libraries fetched with
++`charmcraft fetch-lib` live under `lib/`.
++
++## Commands
++
++- Unit tests: `tox -e unit` (or `PYTHONPATH=.:lib:src uv run --extra dev pytest tests/unit`)
++- Lint: `tox -e lint`; static checks: `tox -e static`
++- Charm linter: `uvx charmlint .`
++
++Nine tests in `tests/unit/test_alert_rule_filtering.py` and
++`tests/unit/test_scrape_job_filtering.py` need the `cos-tool` binary, which
++`tox -e unit` downloads from GitHub. Without it they fail.
+diff --git a/src/charm.py b/src/charm.py
+index b086080..6de2a26 100755
+--- a/src/charm.py
++++ b/src/charm.py
+@@ -25,7 +25,6 @@ import integrations
+ from config_builder import Port, sha256
+ from config_manager import ConfigManager
+ from constants import (
+-    CA_TRUST_RESTART_PENDING,
+     CA_TRUST_STAMP_PATH,
+     CERTS_DIR,
+     CONFIG_PATH,
+@@ -82,81 +81,41 @@ def charm_address(
+     )
+ 
+ 
+-def _read_trust_stamp(container: Container) -> Optional[str]:
+-    try:
+-        return ContainerPath(CA_TRUST_STAMP_PATH, container=container).read_text()
+-    except FileNotFoundError:
+-        return None
+-
+-
+-def _write_trust_stamp(container: Container, stamp: str) -> None:
+-    container.push(CA_TRUST_STAMP_PATH, stamp.encode("utf-8"), make_dirs=True)
+-
+-
+-def _pending_trust_stamp(trust_hash: str) -> str:
+-    return f"{trust_hash}\n{CA_TRUST_RESTART_PENDING}"
+-
+-
+ def refresh_certs(container: Container, trust_hash: str) -> bool:
+-    """Rebuild the system trust store if the certs feeding it changed.
++    """Refresh the trusted system certs, but only when they actually changed.
++
++    `update-ca-certificates --fresh` rehashes the whole bundle and costs several seconds,
++    yet the vast majority of reconciles do not touch any certificate. The hash of the certs
++    written under the system trust dir is therefore stamped on disk (in the workload
++    container, next to the trust store) and the command is skipped when it is unchanged
+ 
+     Args:
+-        container: the workload container.
+-        trust_hash: hash of every cert feeding the trust store.
++        container: the workload container whose trust store is refreshed.
++        trust_hash: a hash summarising every cert that feeds the trust store. When it
++            matches the stamp from a previous run, the refresh is skipped.
+ 
+     Returns:
+-        True if otelcol has not been restarted since the trust store was rebuilt.
++        True if the trust store was rebuilt. A running otelcol must then be restarted,
++        since Go loads the system cert pool only once per process.
+     """
+-    pending_stamp = _pending_trust_stamp(trust_hash)
+-    stamp = _read_trust_stamp(container)
+-    # `update-ca-certificates` takes seconds, so skip it when the certs are unchanged.
+-    if stamp == trust_hash:
+-        logger.debug("System trust store unchanged; skipping update-ca-certificates")
+-        return False
+-    # Built, but not loaded yet: a previous reconcile returned early or failed.
+-    if stamp == pending_stamp:
+-        logger.debug("System trust store unchanged, but otelcol has not loaded it yet")
+-        return True
++    stamp = ContainerPath(CA_TRUST_STAMP_PATH, container=container)
++    try:
++        if stamp.read_text() == trust_hash:
++            logger.debug("System trust store unchanged; skipping update-ca-certificates")
++            return False
++    except FileNotFoundError:
++        pass
+ 
+     container.exec(["update-ca-certificates", "--fresh"]).wait()
+-    # Stamp only after a successful rebuild; pending until otelcol is restarted.
+-    _write_trust_stamp(container, pending_stamp)
++    # Only stamp after a successful refresh, so a failed run is retried next reconcile.
++    container.push(
++        CA_TRUST_STAMP_PATH,
++        trust_hash.encode("utf-8"),
++        make_dirs=True,
++    )
+     return True
+ 
+ 
+-def replan_with_trust_store(
+-    container: Container, trust_hash: str, restart_pending: bool
+-) -> None:
+-    """Replan otelcol, restarting it if it has not loaded the rebuilt trust store yet.
+-
+-    Args:
+-        container: the workload container.
+-        trust_hash: hash the trust store was built from, as passed to `refresh_certs`.
+-        restart_pending: as returned by `refresh_certs`.
+-    """
+-    if not restart_pending:
+-        container.replan()
+-        return
+-
+-    service = container.get_services(SERVICE_NAME).get(SERVICE_NAME)
+-    was_running = bool(service and service.is_running())
+-    container.replan()
+-    # Go loads the system cert pool once per process, and `replan()` only restarts on layer
+-    # changes. On a CA rotation this is a second restart, which is tolerated.
+-    if was_running:
+-        logger.info("System trust store rebuilt; restarting %s", SERVICE_NAME)
+-        container.restart(SERVICE_NAME)
+-
+-    # A different stamp means the container restarted mid-hook: leave it to be rebuilt.
+-    if _read_trust_stamp(container) != _pending_trust_stamp(trust_hash):
+-        logger.warning(
+-            "System trust store stamp changed during this hook (container restarted?); "
+-            "leaving it for the next reconcile to rebuild the trust store"
+-        )
+-        return
+-    _write_trust_stamp(container, trust_hash)
+-
+-
+ def _get_missing_mandatory_relations(charm: CharmBase) -> Optional[str]:
+     """Check whether mandatory relations are in place.
+ 
+@@ -323,8 +282,9 @@ class OpenTelemetryCollectorK8sCharm(CharmBase):
+         # Refresh system certs
+         # This must be run after receive_ca_cert and/or receive_server_cert because they update
+         # certs in the /usr/local/share/ca-certificates directory
+-        trust_hash = sha256(receive_ca_certs_hash + server_cert_hash)
+-        trust_restart_pending = refresh_certs(container, trust_hash)
++        trust_store_rebuilt = refresh_certs(
++            container, sha256(receive_ca_certs_hash + server_cert_hash)
++        )
+ 
+         # Ingress integration and address manager
+         # NOTE: executed after the TLS integrations. Traefik verifies the hostname of its
+@@ -499,7 +459,15 @@ class OpenTelemetryCollectorK8sCharm(CharmBase):
+             container.stop(SERVICE_NAME)
+             self.unit.status = WaitingStatus("CSR sent; otelcol down while waiting for a cert")
+         else:
+-            replan_with_trust_store(container, trust_hash, trust_restart_pending)
++            service = container.get_services(SERVICE_NAME).get(SERVICE_NAME)
++            was_running = bool(service and service.is_running())
++            container.replan()
++            if trust_store_rebuilt and was_running:
++                # `replan()` only restarts otelcol when its layer changed, but the layer
++                # does not reflect the trust store: e.g. after a container restart the
++                # bundle is rebuilt with the same certs. Restart so the new pool is loaded.
++                logger.info("System trust store rebuilt; restarting %s", SERVICE_NAME)
++                container.restart(SERVICE_NAME)
+             self.unit.status = ActiveStatus()
+ 
+         # Scaling status
+diff --git a/src/constants.py b/src/constants.py
+index 6f39477..f1d513a 100644
+--- a/src/constants.py
++++ b/src/constants.py
+@@ -11,10 +11,11 @@ SERVER_CA_CERT_PATH: Final[str] = (
+ SERVER_CERT_PATH: Final[str] = "/etc/otelcol/otelcol-server-cert.crt"
+ SERVER_CERT_PRIVATE_KEY_PATH: Final[str] = "/etc/otelcol/otelcol-private-key.key"
+ CONFIG_PATH: Final[str] = "/etc/otelcol/config.yaml"
+-# Hash of the certs in the trust store; in the workload container so it is wiped with it.
++# Records the hash of the certs last applied to the system trust store, so that
++# `update-ca-certificates` (which costs several seconds) is only run when they change.
++# Kept in the workload container, alongside the trust store it guards, so a recreated
++# container drops the stamp and the trust store is rebuilt on the next reconcile.
+ CA_TRUST_STAMP_PATH: Final[str] = "/etc/otelcol/.ca-trust-hash"
+-# Stamp suffix while otelcol has not been restarted since the trust store was rebuilt.
+-CA_TRUST_RESTART_PENDING: Final[str] = "restart-pending"
+ METRICS_RULES_SRC_PATH: Final[str] = "src/prometheus_alert_rules"
+ METRICS_RULES_DEST_PATH: Final[str] = "prometheus_alert_rules"
+ LOKI_RULES_SRC_PATH: Final[str] = "src/loki_alert_rules"
+diff --git a/tests/unit/helpers.py b/tests/unit/helpers.py
+index 4c78088..fc149a6 100644
+--- a/tests/unit/helpers.py
++++ b/tests/unit/helpers.py
+@@ -4,8 +4,6 @@
+ 
+ from contextlib import contextmanager
+ from datetime import timedelta
+-from functools import partialmethod
+-from typing import Callable, Iterator, List
+ from unittest.mock import patch
+ 
+ import yaml
+@@ -18,7 +16,6 @@ from charms.tls_certificates_interface.v4.tls_certificates import (
+     generate_csr,
+ )
+ from ops.testing import Context, State
+-from scenario.mocking import _MockPebbleClient
+ 
+ from constants import CA_TRUST_STAMP_PATH
+ 
+@@ -96,25 +93,3 @@ def trust_stamp_after_reconcile(ctx: Context, state_in: State, cert_obj, private
+     stamp = fs.joinpath(*CA_TRUST_STAMP_PATH.strip("/").split("/"))
+     assert stamp.exists(), "trust store stamp was not written"
+     return stamp.read_text()
+-
+-
+-def _record_restart_then_call(
+-    client, original: Callable, restarted: List[str], services, *args, **kwargs
+-):
+-    """Record the restarted `services`, then call `original`."""
+-    restarted.extend(services)
+-    return original(client, services, *args, **kwargs)
+-
+-
+-@contextmanager
+-def recorded_pebble_restarts() -> Iterator[List[str]]:
+-    """Collect the services restarted through Scenario's Pebble client, once per restart."""
+-    restarted: List[str] = []
+-    original = _MockPebbleClient.restart_services
+-    # `partialmethod` (not a mock) so it stacks with other patches of `restart_services`.
+-    with patch.object(
+-        _MockPebbleClient,
+-        "restart_services",
+-        partialmethod(_record_restart_then_call, original, restarted),
+-    ):
+-        yield restarted
+diff --git a/tests/unit/test_trust_store_restart.py b/tests/unit/test_trust_store_restart.py
+index ad20d97..fa18bba 100644
+--- a/tests/unit/test_trust_store_restart.py
++++ b/tests/unit/test_trust_store_restart.py
+@@ -1,29 +1,34 @@
+ # Copyright 2026 Canonical Ltd.
+ # See LICENSE file for licensing details.
+ 
+-"""Feature: otelcol picks up a rebuilt system trust store."""
++"""Feature: otelcol picks up a rebuilt system trust store.
++
++Go loads the system cert pool once per process, so whenever the charm rebuilds the trust
++store (``update-ca-certificates``) a running otelcol must be restarted to use it.
++
++Restarts are observed at the Pebble client boundary (``restart_services``). Scenario does
++not model the implicit restart ``replan()`` performs when a layer changes, so these tests
++only see explicit restarts.
++"""
+ 
+ import json
++from contextlib import contextmanager
+ from dataclasses import dataclass, replace
+-from functools import partialmethod
+ from pathlib import Path
+-from typing import Callable, List, Optional, Tuple
++from typing import Callable, Iterator, List, Set, Tuple
+ from unittest.mock import patch
+ 
+ import ops
+ import pytest
+-from helpers import recorded_pebble_restarts
+ from ops.testing import Container, Context, Mount, Relation, State
+-from scenario.errors import UncaughtCharmError
+ from scenario.mocking import _MockPebbleClient
+ 
+-from constants import CA_TRUST_RESTART_PENDING, CA_TRUST_STAMP_PATH, SERVICE_NAME
++from constants import CA_TRUST_STAMP_PATH, SERVICE_NAME
+ 
+ CA_CERT = "-----BEGIN CERTIFICATE-----\n ... cos-ca ... \n-----END CERTIFICATE-----"
+ ROTATED_CA_CERT = "-----BEGIN CERTIFICATE-----\n ... rotated-ca ... \n-----END CERTIFICATE-----"
+ UPDATE_CA_CERTS = ["update-ca-certificates", "--fresh"]
+ ETC_OTELCOL = str(Path(CA_TRUST_STAMP_PATH).parent)
+-OTHER_HASH = "0" * 64
+ 
+ 
+ @dataclass
+@@ -32,13 +37,7 @@ class RunResult:
+ 
+     state: State
+     commands: List[List[str]]
+-    restarted: List[str]
+-    implicitly_restarted: bool
+-
+-    @property
+-    def restarts(self) -> int:
+-        """How many times a running otelcol was restarted, explicitly or by `replan()`."""
+-        return self.restarted.count(SERVICE_NAME) + int(self.implicitly_restarted)
++    restarted: Set[str]
+ 
+ 
+ @pytest.fixture(autouse=True)
+@@ -47,39 +46,36 @@ def _no_alert_rendering():
+         yield
+ 
+ 
+-def _otelcol_service(state: State):
+-    service = state.get_container("otelcol").plan.services.get(SERVICE_NAME)
+-    return service.to_dict() if service else None
++@contextmanager
++def _record_restarts() -> Iterator[Set[str]]:
++    """Collect the services restarted through Pebble, keeping the real behaviour."""
++    restarted: Set[str] = set()
++    original = _MockPebbleClient.restart_services
+ 
++    def spy(self, services, *args, **kwargs):
++        restarted.update(services)
++        return original(self, services, *args, **kwargs)
+ 
+-def _otelcol_running(state: State) -> bool:
+-    statuses = state.get_container("otelcol").service_statuses
+-    return statuses.get(SERVICE_NAME) == ops.pebble.ServiceStatus.ACTIVE
++    with patch.object(_MockPebbleClient, "restart_services", spy):
++        yield restarted
+ 
+ 
+ def _run(ctx: Context, event, state: State) -> RunResult:
+     """Run one event and report the commands executed and the services restarted."""
+     ctx.exec_history.clear()
+-    with recorded_pebble_restarts() as restarted:
++    with _record_restarts() as restarted:
+         state_out = ctx.run(event, state)
+     commands = [e.command for e in ctx.exec_history.get("otelcol", [])]
+-    # Scenario doesn't model `replan()` restarting a running service whose definition changed.
+-    implicitly_restarted = (
+-        _otelcol_running(state)
+-        and _otelcol_running(state_out)
+-        and _otelcol_service(state) != _otelcol_service(state_out)
+-    )
+-    return RunResult(
+-        state=state_out,
+-        commands=commands,
+-        restarted=restarted,
+-        implicitly_restarted=implicitly_restarted,
+-    )
++    return RunResult(state=state_out, commands=commands, restarted=restarted)
+ 
+ 
+ @pytest.fixture
+ def etc_otelcol(tmp_path) -> Path:
+-    """Backing dir for /etc/otelcol, so the trust stamp survives across runs."""
++    """Backing dir for /etc/otelcol, so the trust stamp survives across runs.
++
++    Scenario wipes the container filesystem between runs; mounting /etc/otelcol (where
++    the stamp lives) lets each test decide whether the filesystem was reset or not.
++    """
+     path = tmp_path / "etc-otelcol"
+     path.mkdir()
+     return path
+@@ -90,19 +86,6 @@ def stamp_file(etc_otelcol) -> Path:
+     return etc_otelcol / Path(CA_TRUST_STAMP_PATH).name
+ 
+ 
+-def _pending(trust_hash: str) -> str:
+-    """Return the stamp of a trust store otelcol has not loaded yet."""
+-    return f"{trust_hash}\n{CA_TRUST_RESTART_PENDING}"
+-
+-
+-def _read_stamp(stamp_file: Path) -> Tuple[str, bool]:
+-    """Return the stamp's hash, and whether a restart is pending."""
+-    content = stamp_file.read_text()
+-    if content.endswith(f"\n{CA_TRUST_RESTART_PENDING}"):
+-        return content.removesuffix(f"\n{CA_TRUST_RESTART_PENDING}"), True
+-    return content, False
+-
+-
+ @pytest.fixture
+ def initial_state(execs, etc_otelcol) -> State:
+     """A freshly deployed unit: otelcol not started yet, related to a CA."""
+@@ -124,7 +107,7 @@ def initial_state(execs, etc_otelcol) -> State:
+ 
+ @pytest.fixture
+ def running_state(ctx, initial_state, stamp_file) -> State:
+-    """A unit whose otelcol is running with the layer the charm renders."""
++    """A unit whose otelcol is already running with the layer the charm renders."""
+     state_out = ctx.run(ctx.on.update_status(), initial_state)
+ 
+     container = state_out.get_container("otelcol")
+@@ -133,17 +116,8 @@ def running_state(ctx, initial_state, stamp_file) -> State:
+     return state_out
+ 
+ 
+-@pytest.fixture
+-def trust_hash(running_state, stamp_file) -> str:
+-    """The hash of the trust store loaded by otelcol in `running_state`."""
+-    trust_hash, pending = _read_stamp(stamp_file)
+-    assert not pending
+-    assert len(trust_hash) == 64 and all(c in "0123456789abcdef" for c in trust_hash)
+-    return trust_hash
+-
+-
+ def _container_restarted(ctx: Context, state: State, stamp_file: Path) -> Tuple:
+-    """The container restarted (e.g. OOMKilled): stamp wiped, then pebble-ready."""
++    """Container restarted (e.g. OOMKilled): the stamp is gone, then pebble-ready fires."""
+     stamp_file.unlink()
+     return ctx.on.pebble_ready(state.get_container("otelcol")), state
+ 
+@@ -165,11 +139,17 @@ def _ca_rotated(ctx: Context, state: State, stamp_file: Path) -> Tuple:
+     ],
+ )
+ def test_running_otelcol_restarted_when_trust_store_rebuilt(
+-    ctx, running_state, stamp_file, trust_hash, trigger: Callable
++    ctx, running_state, stamp_file, trigger: Callable
+ ):
+-    """Scenario: the trust store is rebuilt while otelcol is running."""
++    """Scenario: the trust store is rebuilt while otelcol is running.
++
++    `container-restarted` reproduces the incident: the container restarts while a hook is
++    in flight, the hook replans otelcol on the fresh filesystem (image CA bundle), and
++    `pebble-ready` then rebuilds the trust store with an unchanged layer, so `replan()`
++    alone would not restart otelcol.
++    """
+     # GIVEN otelcol is running
+-    # AND something invalidates the trust store (`container-restarted` is issue #415)
++    # AND something invalidates the trust store
+     event, state = trigger(ctx, running_state, stamp_file)
+ 
+     # WHEN the charm reconciles
+@@ -178,46 +158,10 @@ def test_running_otelcol_restarted_when_trust_store_rebuilt(
+     # THEN the trust store is rebuilt
+     assert UPDATE_CA_CERTS in result.commands
+     # AND otelcol is restarted so it loads the rebuilt cert pool
+-    assert result.restarts >= 1
+-    # AND the stamp records the rebuilt trust store as loaded
+-    new_hash, pending = _read_stamp(stamp_file)
+-    assert not pending
+-    assert (new_hash == trust_hash) == (trigger is _container_restarted)
+-
+-
+-@pytest.mark.parametrize(
+-    "trigger",
+-    [
+-        pytest.param(_container_restarted, id="container-restarted"),
+-        pytest.param(
+-            _ca_rotated,
+-            id="ca-rotated",
+-            marks=pytest.mark.xfail(
+-                strict=True,
+-                reason="Tolerated: replan() restarts on the layer change, then the trust store "
+-                "logic restarts again.",
+-            ),
+-        ),
+-    ],
+-)
+-def test_running_otelcol_restarted_only_once_when_trust_store_rebuilt(
+-    ctx, running_state, stamp_file, trigger: Callable
+-):
+-    """Scenario: a trust store rebuild restarts otelcol exactly once."""
+-    # GIVEN otelcol is running
+-    # AND something invalidates the trust store
+-    event, state = trigger(ctx, running_state, stamp_file)
+-
+-    # WHEN the charm reconciles
+-    result = _run(ctx, event, state)
+-
+-    # THEN otelcol is restarted exactly once
+-    assert result.restarts == 1
++    assert SERVICE_NAME in result.restarted
+ 
+ 
+-def test_otelcol_not_restarted_when_trust_store_unchanged(
+-    ctx, running_state, stamp_file, trust_hash
+-):
++def test_otelcol_not_restarted_when_trust_store_unchanged(ctx, running_state):
+     """Scenario: a regular reconcile with no certificate changes."""
+     # GIVEN otelcol is running and the trust store is up to date
+     # WHEN any event is emitted
+@@ -226,12 +170,10 @@ def test_otelcol_not_restarted_when_trust_store_unchanged(
+     # THEN the trust store is not rebuilt
+     assert UPDATE_CA_CERTS not in result.commands
+     # AND otelcol is not restarted
+-    assert result.restarts == 0
+-    # AND the stamp is left as is
+-    assert stamp_file.read_text() == trust_hash
++    assert SERVICE_NAME not in result.restarted
+ 
+ 
+-def test_otelcol_not_restarted_on_first_start(ctx, initial_state, stamp_file):
++def test_otelcol_not_restarted_on_first_start(ctx, initial_state):
+     """Scenario: first deployment, otelcol has never been started."""
+     # GIVEN otelcol is not running yet
+     # WHEN any event is emitted
+@@ -240,244 +182,6 @@ def test_otelcol_not_restarted_on_first_start(ctx, initial_state, stamp_file):
+     # THEN the trust store is built
+     assert UPDATE_CA_CERTS in result.commands
+     # AND otelcol is started by replan, without an extra restart
+-    assert _otelcol_running(result.state)
+-    assert result.restarts == 0
+-    # AND the stamp records the trust store as loaded
+-    _, pending = _read_stamp(stamp_file)
+-    assert not pending
+-
+-
+-def test_restart_survives_a_reconcile_that_returns_early(
+-    ctx, running_state, stamp_file, trust_hash
+-):
+-    """Scenario: the trust store is rebuilt by a reconcile that stops before `replan()`."""
+-    # GIVEN otelcol is running
+-    # AND the container restarted, so the trust store has to be rebuilt
+-    event, state = _container_restarted(ctx, running_state, stamp_file)
+-    # AND an invalid config blocks the charm before it reaches `replan()`
+-    blocked = replace(state, config={"global_scrape_interval": "bogus"})
+-
+-    # WHEN the charm reconciles
+-    result = _run(ctx, event, blocked)
+-
+-    # THEN the trust store is rebuilt, but otelcol is left untouched while blocked
+-    assert UPDATE_CA_CERTS in result.commands
+-    assert isinstance(result.state.unit_status, ops.BlockedStatus)
+-    assert result.restarts == 0
+-    # AND the stamp records the restart as pending
+-    assert stamp_file.read_text() == _pending(trust_hash)
+-
+-    # WHEN the config is fixed (back to the value otelcol runs with, so the layer is unchanged)
+-    fixed = replace(result.state, config={})
+-    result = _run(ctx, ctx.on.config_changed(), fixed)
+-
+-    # THEN otelcol is restarted, without rebuilding the trust store again
+-    assert UPDATE_CA_CERTS not in result.commands
+-    assert result.restarts >= 1
+-    # AND the stamp records the trust store as loaded
+-    assert stamp_file.read_text() == trust_hash
+-
+-    # AND later reconciles do not restart it again
+-    result = _run(ctx, ctx.on.update_status(), result.state)
+-    assert result.restarts == 0
+-
+-
+-class _HookFailed(Exception):
+-    pass
+-
+-
+-def _fail_before_replan():
+-    """An error between the trust store rebuild and `replan()`."""
+-    return patch("integrations.receive_otlp", side_effect=_HookFailed)
+-
+-
+-def _fail_on_restart():
+-    """The explicit restart itself fails (e.g. a Pebble error)."""
+-    return patch.object(_MockPebbleClient, "restart_services", side_effect=_HookFailed)
+-
+-
+-@pytest.mark.parametrize(
+-    "failure",
+-    [
+-        pytest.param(_fail_before_replan, id="fails-before-replan"),
+-        pytest.param(_fail_on_restart, id="fails-on-restart"),
+-    ],
+-)
+-def test_restart_survives_a_failed_hook(
+-    ctx, running_state, stamp_file, trust_hash, failure: Callable
+-):
+-    """Scenario: the hook that rebuilt the trust store fails before otelcol is restarted."""
+-    # GIVEN otelcol is running
+-    # AND the container restarted, so the trust store has to be rebuilt
+-    event, state = _container_restarted(ctx, running_state, stamp_file)
+-
+-    # WHEN the hook fails after the trust store was rebuilt
+-    with failure(), pytest.raises(UncaughtCharmError):
+-        ctx.run(event, state)
+-    # THEN the stamp records the restart as pending
+-    assert stamp_file.read_text() == _pending(trust_hash)
+-
+-    # WHEN Juju retries the hook
+-    result = _run(ctx, event, state)
+-
+-    # THEN otelcol is restarted, without rebuilding the trust store again (only the stamp
+-    # tells it a restart is due)
+-    assert UPDATE_CA_CERTS not in result.commands
+-    assert result.restarts >= 1
+-    # AND the stamp records the trust store as loaded
+-    assert stamp_file.read_text() == trust_hash
+-
+-    # AND later reconciles do not restart it again
+-    result = _run(ctx, ctx.on.update_status(), result.state)
+-    assert result.restarts == 0
+-
+-
+-def _wipe_stamp_then_call(client, original: Callable, stamp_file: Path, *args, **kwargs):
+-    """Wipe the stamp, as a container restart would, then call `original`."""
+-    stamp_file.unlink(missing_ok=True)
+-    return original(client, *args, **kwargs)
+-
+-
+-def _container_restarts_on(pebble_call: str, stamp_file: Path):
+-    """Restart the container (wipe its filesystem) just before the hook makes `pebble_call`."""
+-    original = getattr(_MockPebbleClient, pebble_call)
+-    return patch.object(
+-        _MockPebbleClient,
+-        pebble_call,
+-        partialmethod(_wipe_stamp_then_call, original, stamp_file),
+-    )
+-
+-
+-@pytest.mark.parametrize(
+-    "pebble_call",
+-    [
+-        pytest.param("replan_services", id="before-replan"),
+-        pytest.param("restart_services", id="before-restart"),
+-    ],
+-)
+-def test_container_restart_mid_hook_does_not_mark_trust_store_loaded(
+-    ctx, running_state, stamp_file, trust_hash, pebble_call: str
+-):
+-    """Scenario: the container restarts during a hook that rebuilt the trust store."""
+-    # GIVEN otelcol is running
+-    # AND the container restarted, so pebble-ready rebuilds the trust store
+-    event, state = _container_restarted(ctx, running_state, stamp_file)
+-
+-    # WHEN the container restarts again while that hook is still running
+-    with _container_restarts_on(pebble_call, stamp_file):
+-        _run(ctx, event, state)
+-
+-    # THEN the new container has no stamp, as its trust store was never rebuilt
+-    assert not stamp_file.exists()
+-
+-    # WHEN pebble-ready fires for the new container
+-    result = _run(ctx, event, state)
+-
+-    # THEN the trust store is rebuilt
+-    assert UPDATE_CA_CERTS in result.commands
+-    # AND otelcol is restarted to load it
+-    assert result.restarts >= 1
+-    # AND the stamp records the trust store as loaded
+-    assert stamp_file.read_text() == trust_hash
+-
+-
+-@pytest.mark.parametrize(
+-    "stamp, rebuilt, restarts",
+-    [
+-        # `{hash}`: hash of the current certs; `{HASH}`: the same, upper-cased.
+-        # Also the stamp format of older revisions.
+-        pytest.param("{hash}", False, 0, id="loaded"),
+-        pytest.param(_pending("{hash}"), False, 1, id="restart-pending"),
+-        # Anything else: rebuild, then restart to load it.
+-        pytest.param(None, True, 1, id="missing"),
+-        pytest.param("", True, 1, id="empty"),
+-        pytest.param("{hash}\n", True, 1, id="trailing-newline"),
+-        pytest.param("{HASH}", True, 1, id="different-case"),
+-        pytest.param(CA_TRUST_RESTART_PENDING, True, 1, id="suffix-only"),
+-        pytest.param("{hash}\nsomething-else", True, 1, id="unknown-suffix"),
+-        pytest.param(_pending("{hash}") + "\n", True, 1, id="pending+newline"),
+-        pytest.param(OTHER_HASH, True, 1, id="other-hash"),
+-        pytest.param(_pending(OTHER_HASH), True, 1, id="other-hash-pending"),
+-    ],
+-)
+-def test_trust_stamp_is_interpreted_strictly(
+-    ctx,
+-    running_state,
+-    stamp_file,
+-    trust_hash,
+-    stamp: Optional[str],
+-    rebuilt: bool,
+-    restarts: int,
+-):
+-    """Scenario: a reconcile finds the trust stamp in a given state."""
+-    # GIVEN otelcol is running, with the certs it was started with unchanged
+-    # AND the stamp in the given state
+-    if stamp is None:
+-        stamp_file.unlink()
+-    else:
+-        stamp_file.write_text(stamp.format(hash=trust_hash, HASH=trust_hash.upper()))
+-
+-    # WHEN the charm reconciles
+-    result = _run(ctx, ctx.on.update_status(), running_state)
+-
+-    # THEN the trust store is rebuilt only if the stamp is not a known state for these certs
+-    assert (UPDATE_CA_CERTS in result.commands) == rebuilt
+-    # AND otelcol is restarted only if it has not loaded the trust store yet
+-    assert result.restarts == restarts
+-    # AND the stamp ends up recording the trust store as loaded
+-    assert stamp_file.read_text() == trust_hash
+-
+-
+-def test_ca_rotated_while_restart_pending(ctx, running_state, stamp_file, trust_hash):
+-    """Scenario: the CA rotates before a pending restart has happened."""
+-    # GIVEN otelcol is running, but has not loaded the trust store built for its certs
+-    stamp_file.write_text(_pending(trust_hash))
+-    # AND the CA rotates, so the pending stamp is for outdated certs
+-    event, state = _ca_rotated(ctx, running_state, stamp_file)
+-
+-    # WHEN the charm reconciles
+-    result = _run(ctx, event, state)
+-
+-    # THEN the trust store is rebuilt for the rotated CA
+-    assert UPDATE_CA_CERTS in result.commands
+-    # AND otelcol is restarted to load it
+-    assert result.restarts >= 1
+-    # AND the stamp records the new trust store as loaded
+-    new_hash, pending = _read_stamp(stamp_file)
+-    assert not pending
+-    assert new_hash != trust_hash
+-
+-
+-def test_pending_restart_while_otelcol_stopped(ctx, running_state, stamp_file, trust_hash):
+-    """Scenario: otelcol is stopped while a restart is pending, then started again."""
+-    # GIVEN otelcol is running
+-    # AND the container restarted, so the trust store has to be rebuilt
+-    event, state = _container_restarted(ctx, running_state, stamp_file)
+-    # AND a server cert is requested, but not issued yet
+-    server_cert = Relation("receive-server-cert")
+-    waiting = replace(state, relations=[*state.relations, server_cert])
+-
+-    # WHEN the charm reconciles
+-    result = _run(ctx, event, waiting)
+-
+-    # THEN the trust store is rebuilt
+-    assert UPDATE_CA_CERTS in result.commands
+-    # AND otelcol is stopped while waiting for the cert
+-    assert isinstance(result.state.unit_status, ops.WaitingStatus)
+-    assert not _otelcol_running(result.state)
+-    # AND the stamp records the restart as pending
+-    assert stamp_file.read_text() == _pending(trust_hash)
+-
+-    # WHEN the server cert relation is removed, so otelcol can run without TLS
+-    no_tls = replace(
+-        result.state,
+-        relations=[r for r in result.state.relations if r.endpoint != "receive-server-cert"],
+-    )
+-    result = _run(ctx, ctx.on.update_status(), no_tls)
+-
+-    # THEN otelcol is started, without rebuilding the trust store or an extra restart
+-    assert UPDATE_CA_CERTS not in result.commands
+-    assert _otelcol_running(result.state)
+-    assert result.restarted == []
+-    # AND the stamp records the trust store as loaded
+-    assert stamp_file.read_text() == trust_hash
++    container = result.state.get_container("otelcol")
++    assert container.service_statuses[SERVICE_NAME] == ops.pebble.ServiceStatus.ACTIVE
++    assert SERVICE_NAME not in result.restarted
